@@ -445,9 +445,11 @@ class DuplicateDetector:
         with self._lock:
             cached_groups = list(self._cached_groups)
 
-        # DBから未削除・ハッシュ済み画像をID辞書で取得
-        all_images = db.get_hashed_images(folder=None)
-        img_map = {img["id"]: img for img in all_images}
+        # キャッシュ済みグループに登場するIDだけピンポイントでDBから取得（全件スキャンを回避して高速化）
+        needed_ids: list[int] = []
+        for g in cached_groups:
+            needed_ids.extend(g.get("image_ids", []))
+        img_map = db.get_duplicate_images_by_ids(needed_ids)
         ignored_pairs = db.get_ignored_duplicate_pairs()
 
         hydrated_groups = []

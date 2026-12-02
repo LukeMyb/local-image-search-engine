@@ -760,8 +760,32 @@ export default function DuplicateModal({
         const errBody = await res.json().catch(() => null);
         throw new Error(errBody?.detail || `HTTP ${res.status}`);
       }
+      const data = await res.json();
       hasChangedRef.current = true;
-      await fetchDuplicateData(false);
+
+      // 全件再取得を待たずにフロント側のstateへ即座に反映（体感遅延をゼロにする）
+      const inheritedFav = !!data?.inherited_favorite;
+      const keepIdSet = new Set(keepImages.map((img) => img.id));
+      setGroups((prev) =>
+        prev
+          .map((g) => {
+            const nextImages = g.images
+              .filter((img) => img.id !== targetImg.id)
+              .map((img) =>
+                inheritedFav && keepIdSet.has(img.id)
+                  ? { ...img, is_favorite: 1 }
+                  : img
+              );
+            return {
+              ...g,
+              image_count: nextImages.length,
+              images: nextImages,
+            };
+          })
+          .filter((g) => g.images.length >= 2)
+      );
+      setCachedCount((prev) => Math.max(0, prev - 1));
+      setTotalCount((prev) => Math.max(0, prev - 1));
     } catch (err) {
       console.error("削除（引き継ぎ）エラー:", err);
       alert(
@@ -819,10 +843,32 @@ export default function DuplicateModal({
         throw new Error(errBody?.detail || `HTTP ${res.status}`);
       }
       const data = await res.json();
-      if ((data.trashed_count ?? 0) > 0) {
+      const trashedSet = new Set<number>(data.trashed_ids || []);
+      if (trashedSet.size > 0) {
         hasChangedRef.current = true;
+        // 一括削除されたIDを即座にstateへ反映
+        setGroups((prev) =>
+          prev
+            .map((g) => {
+              const removedFav = g.images.some(
+                (img) => trashedSet.has(img.id) && img.is_favorite === 1
+              );
+              const nextImages = g.images
+                .filter((img) => !trashedSet.has(img.id))
+                .map((img, idx) =>
+                  removedFav && idx === 0 ? { ...img, is_favorite: 1 } : img
+                );
+              return {
+                ...g,
+                image_count: nextImages.length,
+                images: nextImages,
+              };
+            })
+            .filter((g) => g.images.length >= 2)
+        );
+        setCachedCount((prev) => Math.max(0, prev - trashedSet.size));
+        setTotalCount((prev) => Math.max(0, prev - trashedSet.size));
       }
-      await fetchDuplicateData(false);
 
       if (data.failed && data.failed.length > 0) {
         alert(
@@ -860,7 +906,8 @@ export default function DuplicateModal({
         const errBody = await res.json().catch(() => null);
         throw new Error(errBody?.detail || `HTTP ${res.status}`);
       }
-      await fetchDuplicateData(false);
+      // 除外されたグループを即座に一覧から取り除く
+      setGroups((prev) => prev.filter((g) => g.group_id !== group.group_id));
     } catch (err) {
       console.error("除外登録エラー:", err);
       alert(

@@ -1030,6 +1030,26 @@ class ImageDatabase:
             "cached_count": cached_count,
         }
 
+    def _row_to_duplicate_image_dict(self, row) -> dict:
+        folder_name = self.extract_folder_name(row["file_path"])
+        tags_str = row["tags_combined"] or ""
+        tags_list = [t for t in tags_str.split() if t]
+        return {
+            "id": row["id"],
+            "file_path": row["file_path"],
+            "folder": folder_name,
+            "filename": Path(row["file_path"]).name,
+            "ext": Path(row["file_path"]).suffix.lstrip(".").upper(),
+            "file_mtime": row["file_mtime"],
+            "phash": row["phash"],
+            "width": row["width"] or 0,
+            "height": row["height"] or 0,
+            "file_size": row["file_size"] or 0,
+            "is_favorite": int(row["is_favorite"] or 0),
+            "tag_count": len(tags_list),
+            "tags": tags_list,
+        }
+
     def get_hashed_images(self, folder: str | None = None) -> list[dict]:
         """
         重複比較用にハッシュ計算済み（未削除・有効pHashあり）の画像レコード一覧を返す。
@@ -1049,27 +1069,37 @@ class ImageDatabase:
         )
         results = []
         for row in cursor.fetchall():
-            folder_name = self.extract_folder_name(row["file_path"])
-            if folder and folder_name != folder:
+            if folder and self.extract_folder_name(row["file_path"]) != folder:
                 continue
-            tags_str = row["tags_combined"] or ""
-            tags_list = [t for t in tags_str.split() if t]
-            results.append({
-                "id": row["id"],
-                "file_path": row["file_path"],
-                "folder": folder_name,
-                "filename": Path(row["file_path"]).name,
-                "ext": Path(row["file_path"]).suffix.lstrip(".").upper(),
-                "file_mtime": row["file_mtime"],
-                "phash": row["phash"],
-                "width": row["width"] or 0,
-                "height": row["height"] or 0,
-                "file_size": row["file_size"] or 0,
-                "is_favorite": int(row["is_favorite"] or 0),
-                "tag_count": len(tags_list),
-                "tags": tags_list,
-            })
+            results.append(self._row_to_duplicate_image_dict(row))
         return results
+
+    def get_duplicate_images_by_ids(self, image_ids: list[int]) -> dict[int, dict]:
+        """
+        指定されたID群のうち未削除（is_deleted = 0）の画像メタデータだけを高速に取得して辞書で返す。
+        """
+        unique_ids = list({int(i) for i in image_ids})
+        if not unique_ids:
+            return {}
+        cursor = self.conn.cursor()
+        img_map: dict[int, dict] = {}
+        chunk_size = 900
+        for i in range(0, len(unique_ids), chunk_size):
+            chunk = unique_ids[i : i + chunk_size]
+            placeholders = ",".join(["?"] * len(chunk))
+            cursor.execute(
+                f'''
+                SELECT id, file_path, file_mtime, phash, width, height, file_size, is_favorite, tags_combined
+                FROM images
+                WHERE is_deleted = 0
+                  AND id IN ({placeholders})
+                ''',
+                chunk,
+            )
+            for row in cursor.fetchall():
+                item = self._row_to_duplicate_image_dict(row)
+                img_map[item["id"]] = item
+        return img_map
 
     def resolve_duplicate_image(
         self,
