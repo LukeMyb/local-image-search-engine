@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback } from "react";
-import { RotateCw, Zap, Loader2, Feather, Settings } from "lucide-react";
+import { RotateCw, Zap, Loader2, Feather, Settings, MoreHorizontal, Copy } from "lucide-react";
 import { useSystemUI } from "../hooks/useSystemUI";
 import { useImageSearch } from "../hooks/useImageSearch";
 import { useDrawerSwipe } from "../hooks/useDrawerSwipe";
@@ -12,6 +12,7 @@ import ImageViewer from "../components/ImageViewer";
 import SearchBar from "../components/SearchBar";
 import ControlBar from "../components/ControlBar";
 import SettingsModal from "../components/SettingsModal";
+import DuplicateModal from "../components/DuplicateModal";
 
 import { API_BASE_URL } from "../lib/config";
 
@@ -53,6 +54,35 @@ export default function Home() {
 
   // 設定モーダルの開閉状態を管理
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+
+  // 重複確認モーダルの開閉状態を管理
+  const [isDuplicatesOpen, setIsDuplicatesOpen] = useState(false);
+
+  // ヘッダー右上の「...」メニューの開閉状態と外クリック検知用Ref
+  const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
+  const headerMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isHeaderMenuOpen) return;
+
+    const handleClickOutside = (e: MouseEvent) => {
+      if (headerMenuRef.current && !headerMenuRef.current.contains(e.target as Node)) {
+        setIsHeaderMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setIsHeaderMenuOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handleClickOutside);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isHeaderMenuOpen]);
 
   // 全ブックマークの完全な情報を保持する
   const [allBookmarks, setAllBookmarks] = useState<Bookmark[]>([]);
@@ -889,15 +919,55 @@ export default function Home() {
               )}
             </button>
 
-            {/* 設定モーダルを開くボタン */}
-            <button
-              type="button"
-              onClick={() => setIsSettingsOpen(true)}
-              title="設定を開く"
-              className="p-1.5 rounded-full bg-zinc-800 border border-zinc-700 text-zinc-400 hover:bg-zinc-700 hover:text-zinc-200 transition-colors flex items-center justify-center cursor-pointer"
-            >
-              <Settings size={16} />
-            </button>
+            {/* メニューボタン（...）: 設定 / 重複確認 */}
+            <div className="relative" ref={headerMenuRef}>
+              <button
+                type="button"
+                onClick={() => setIsHeaderMenuOpen((prev) => !prev)}
+                title="メニューを開く"
+                aria-expanded={isHeaderMenuOpen}
+                aria-haspopup="menu"
+                className={`p-1.5 rounded-full border transition-colors flex items-center justify-center cursor-pointer ${
+                  isHeaderMenuOpen
+                    ? "bg-zinc-700 border-zinc-600 text-zinc-100"
+                    : "bg-zinc-800 border-zinc-700 text-zinc-400 hover:bg-zinc-700 hover:text-zinc-200"
+                }`}
+              >
+                <MoreHorizontal size={16} />
+              </button>
+
+              {isHeaderMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-44 bg-zinc-900 border border-zinc-700/80 rounded-xl shadow-2xl py-1.5 z-50 backdrop-blur-md"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsHeaderMenuOpen(false);
+                      setIsSettingsOpen(true);
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-sm text-zinc-200 hover:bg-zinc-800 hover:text-white flex items-center gap-2.5 transition-colors cursor-pointer"
+                  >
+                    <Settings size={15} className="text-zinc-400 shrink-0" />
+                    <span>設定</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsHeaderMenuOpen(false);
+                      setIsDuplicatesOpen(true);
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-sm text-zinc-200 hover:bg-zinc-800 hover:text-white flex items-center gap-2.5 transition-colors cursor-pointer"
+                  >
+                    <Copy size={15} className="text-zinc-400 shrink-0" />
+                    <span>重複確認</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -1079,6 +1149,12 @@ export default function Home() {
             console.error("絵柄検索しきい値の設定保存エラー:", error);
           }
         }}
+      />
+
+      {/* 重複確認モーダルの処理 */}
+      <DuplicateModal
+        isOpen={isDuplicatesOpen}
+        onClose={() => setIsDuplicatesOpen(false)}
       />
 
       {/* コントロールバーの処理 */}
