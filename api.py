@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from typing import List, Optional
 
 from core.search import SearchManager
+from core.duplicate_detector import DuplicateDetector
 
 
 def _random_order_key(seed: int, image_id: int) -> int:
@@ -40,6 +41,11 @@ class SettingsUpdateRequest(BaseModel):
     heavy_idle_timeout: Optional[int] = None
     style_threshold: Optional[float] = None
 
+# 重複画像スキャンリクエストのデータ型定義
+class DuplicateScanRequest(BaseModel):
+    folder: Optional[str] = None
+    force: bool = False
+
 from contextlib import asynccontextmanager
 
 @asynccontextmanager
@@ -61,6 +67,9 @@ app.add_middleware(
 
 # 検索マネージャーの初期化
 search_manager = SearchManager()
+
+# 重複画像検出マネージャーの初期化
+duplicate_detector = DuplicateDetector()
 
 @app.get("/image/{image_id}")
 def get_image(image_id: int):
@@ -374,6 +383,23 @@ def delete_style(style_id: int):
     """
     search_manager.db.delete_style_tag(style_id)
     return {"status": "success", "message": "絵柄タグを削除しました"}
+
+# 重複画像の状況・グループ一覧取得エンドポイント
+@app.get("/duplicates")
+def get_duplicates(folder: Optional[str] = None):
+    """
+    重複画像のキャッシュ状況、フォルダ一覧、スキャン進捗、検出グループを返す
+    """
+    return duplicate_detector.get_duplicates_payload(search_manager.db, folder=folder)
+
+# 重複画像の手動スキャン開始エンドポイント
+@app.post("/duplicates/scan")
+def scan_duplicates(data: DuplicateScanRequest):
+    """
+    未キャッシュ画像の知覚ハッシュ計算および重複検出をバックグラウンドで開始する
+    """
+    status = duplicate_detector.start_scan(folder=data.folder, force=data.force)
+    return {"scan_status": status}
 
 if __name__ == "__main__":
     import os

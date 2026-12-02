@@ -35,21 +35,36 @@ class ImageDatabase:
                 is_processed_vector INTEGER DEFAULT 0,
                 is_processed_tag INTEGER DEFAULT 0,
                 is_favorite INTEGER DEFAULT 0,
-                is_deleted INTEGER DEFAULT 0
+                is_deleted INTEGER DEFAULT 0,
+                phash TEXT,
+                width INTEGER,
+                height INTEGER,
+                file_size INTEGER,
+                is_hashed INTEGER DEFAULT 0
             )
         ''')
 
-        # 既存DBへの自動マイグレーション（is_deleted カラムが存在しない場合は追加）
+        # 既存DBへの自動マイグレーション（不足カラムが存在する場合は追加）
         cursor.execute('PRAGMA table_info(images)')
         existing_columns = [row['name'] for row in cursor.fetchall()]
-        if 'is_deleted' not in existing_columns:
-            cursor.execute('ALTER TABLE images ADD COLUMN is_deleted INTEGER DEFAULT 0')
+        migration_columns = [
+            ('is_deleted', 'INTEGER DEFAULT 0'),
+            ('phash', 'TEXT'),
+            ('width', 'INTEGER'),
+            ('height', 'INTEGER'),
+            ('file_size', 'INTEGER'),
+            ('is_hashed', 'INTEGER DEFAULT 0'),
+        ]
+        for col_name, col_def in migration_columns:
+            if col_name not in existing_columns:
+                cursor.execute(f'ALTER TABLE images ADD COLUMN {col_name} {col_def}')
 
         #未処理画像を瞬時に見つけるためのインデックス
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_unprocessed_thumb ON images(is_thumbnail_created)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_unprocessed_vector ON images(is_processed_vector)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_unprocessed_tag ON images(is_processed_tag)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_is_deleted ON images(is_deleted)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_unhashed ON images(is_hashed)')
 
         # ---------------------------------------------------------
         # FTS5（全文検索）用の仮想テーブルと自動同期ロジック
@@ -898,6 +913,112 @@ class ImageDatabase:
 
         if not restored_ids and not trashed_ids and not purged_ids:
             print("  -> [3状態同期] ゴーストデータや状態変更はありませんでした。")
+
+    # =========================================================================
+    # 重複検出（知覚ハッシュ・メタデータキャッシュ）関連メソッド
+    # =========================================================================
+
+    @staticmethod
+    def extract_folder_name(file_path: str) -> str:
+        """
+        file_path（例: 'data/images/202501/img.jpg'）から data/images 配下のフォルダ名を抽出する。
+        data/images 直下の場合は '.' を返す。
+        """
+        norm = file_path.replace("\\", "/")
+        prefix = "data/images/"
+        if norm.startswith(prefix):
+            rel = norm[len(prefix):]
+        else:
+            rel = norm
+        parent = Path(rel).parent.as_posix()
+        return parent if parent else "."
+
+    def get_image_folders(self) -> list[str]:
+        """
+        未削除画像が存在するフォルダ名の一覧をソート済みで返す。
+        """
+        cursor = self.conn.cursor()
+        cursor.execute("SELECT file_path FROM images WHERE is_deleted = 0")
+        folders = set()
+        for row in cursor.fetchall():
+            folders.add(self.extract_folder_name(row["file_path"]))
+        # ルート('.')があれば先頭に、それ以外は降順（年月フォルダが新しい順に見やすい）
+        has_root = "." in folders
+        folders.discard(".")
+        sorted_folders = sorted(folders, reverse=True)
+        if has_root:
+            sorted_folders.insert(0, ".")
+        return sorted_folders
+
+    def get_images_for_hashing(self, folder: str | None = None, force: bool = False) -> list[dict]:
+        """
+        ハッシュ計算対象（未削除、かつ force=False なら未キャッシュのみ）の画像リストを返す。
+        """
+        cursor = self.conn.cursor()
+        if force:
+            cursor.execute("SELECT id, file_path FROM images WHERE is_deleted = 0 ORDER BY id")
+        else:
+            cursor.execute("SELECT id, file_path FROM images WHERE is_deleted = 0 AND is_hashed = 0 ORDER BY id")
+        rows = cursor.fetchall()
+        results = []
+        for row in rows:
+            if folder and self.extract_folder_name(row["file_path"]) != folder:
+                continue
+            results.append({"id": row["id"], "file_path": row["file_path"]})
+        return results
+
+    def update_image_hashes_batch(self, records: list[tuple]):
+        """
+        複数画像のハッシュ・解像度・ファイルサイズを一括更新する。
+        records: [(phash, width, height, file_size, image_id), ...]
+        """
+        if not records:
+            return
+        cursor = self.conn.cursor()
+        cursor.executemany(
+            '''
+            UPDATE images
+            SET phash = ?, width = ?, height = ?, file_size = ?, is_hashed = 1
+            WHERE id = ?
+            ''',
+            records,
+        )
+        self.conn.commit()
+
+    def get_hash_stats(self, folder: str | None = None) -> dict:
+        """
+        キャッシュ済み件数と総件数（未削除画像）を返す。
+        """
+        cursor = self.conn.cursor()
+        if not folder:
+            cursor.execute(
+                '''
+                SELECT
+                    COUNT(*) AS total_count,
+                    SUM(CASE WHEN is_hashed = 1 AND phash IS NOT NULL THEN 1 ELSE 0 END) AS cached_count
+                FROM images
+                WHERE is_deleted = 0
+                '''
+            )
+            row = cursor.fetchone()
+            return {
+                "total_count": row["total_count"] or 0,
+                "cached_count": row["cached_count"] or 0,
+            }
+
+        cursor.execute("SELECT file_path, is_hashed, phash FROM images WHERE is_deleted = 0")
+        total_count = 0
+        cached_count = 0
+        for row in cursor.fetchall():
+            if self.extract_folder_name(row["file_path"]) != folder:
+                continue
+            total_count += 1
+            if row["is_hashed"] == 1 and row["phash"] is not None:
+                cached_count += 1
+        return {
+            "total_count": total_count,
+            "cached_count": cached_count,
+        }
 
 # --- ここから単体テスト用コード ---
 if __name__ == "__main__":
