@@ -46,6 +46,12 @@ class DuplicateScanRequest(BaseModel):
     folder: Optional[str] = None
     force: bool = False
 
+# 重複画像の個別削除（お気に入り引き継ぎ）リクエストのデータ型定義
+class DuplicateResolveRequest(BaseModel):
+    trash_id: int
+    keep_ids: List[int]
+    merge_metadata: bool = True
+
 from contextlib import asynccontextmanager
 
 @asynccontextmanager
@@ -403,6 +409,25 @@ def scan_duplicates(data: DuplicateScanRequest):
     """
     status = duplicate_detector.start_scan(folder=data.folder, force=data.force)
     return {"scan_status": status}
+
+# 重複画像の個別削除（引き継ぎ付き論理削除）エンドポイント
+@app.post("/duplicates/resolve")
+def resolve_duplicate(data: DuplicateResolveRequest):
+    """
+    指定した重複画像をゴミ箱(data/trash/)へ移動する。
+    merge_metadata=True の場合、削除側がお気に入りであれば残す側へ自動引き継ぎする。
+    """
+    result = search_manager.db.resolve_duplicate_image(
+        trash_id=data.trash_id,
+        keep_ids=data.keep_ids,
+        merge_metadata=data.merge_metadata,
+    )
+    if not result["trashed"]:
+        raise HTTPException(
+            status_code=400,
+            detail=result.get("error", "ゴミ箱への移動に失敗しました"),
+        )
+    return {"status": "success", **result}
 
 if __name__ == "__main__":
     import os

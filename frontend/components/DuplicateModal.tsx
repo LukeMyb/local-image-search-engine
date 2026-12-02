@@ -14,6 +14,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Loader2,
+  Trash2,
 } from "lucide-react";
 import { API_BASE_URL } from "../lib/config";
 
@@ -52,6 +53,7 @@ interface DuplicateGroup {
 interface DuplicateModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onDataChanged?: () => void;
 }
 
 function formatFolderLabel(folder: string): string {
@@ -106,13 +108,17 @@ function DuplicatePreviewImage({ id, alt }: { id: number; alt: string }) {
 function DuplicateGroupCard({
   group,
   groupIndex,
+  resolvingId,
   onOpenPreview,
   onOpenTags,
+  onResolveImage,
 }: {
   group: DuplicateGroup;
   groupIndex: number;
+  resolvingId: number | null;
   onOpenPreview: (group: DuplicateGroup, imageIndex: number) => void;
   onOpenTags: (filename: string, tags: string[]) => void;
+  onResolveImage: (group: DuplicateGroup, targetImg: DuplicateImageItem) => void;
 }) {
   // グループ内での最大解像度・最大ファイルサイズを計算（優れている方をハイライトするため）
   const { maxPixels, minPixels, maxSize, minSize } = useMemo(() => {
@@ -270,6 +276,26 @@ function DuplicateGroupCard({
                     <span>{img.tag_count}タグ</span>
                   </button>
                 </div>
+
+                {/* 引き継ぎ削除ボタン */}
+                <button
+                  type="button"
+                  disabled={resolvingId !== null}
+                  onClick={() => onResolveImage(group, img)}
+                  className={`mt-1.5 w-full py-2 px-2 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
+                    resolvingId === img.id
+                      ? "bg-red-900/40 text-red-300 cursor-wait border border-red-800/50"
+                      : resolvingId !== null
+                        ? "bg-zinc-800 text-zinc-500 cursor-not-allowed"
+                        : "bg-red-950/60 hover:bg-red-900/80 text-red-200 hover:text-white border border-red-800/60 cursor-pointer"
+                  }`}
+                  title="お気に入り状態を残す側の画像へ引き継いでからゴミ箱へ移動します"
+                >
+                  <Trash2 size={13} className="shrink-0" />
+                  <span className="truncate">
+                    {resolvingId === img.id ? "移動中..." : "こちらを削除(引継)"}
+                  </span>
+                </button>
               </div>
             </div>
           );
@@ -501,7 +527,11 @@ function DuplicateTagModal({
   );
 }
 
-export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps) {
+export default function DuplicateModal({
+  isOpen,
+  onClose,
+  onDataChanged,
+}: DuplicateModalProps) {
   const [groups, setGroups] = useState<DuplicateGroup[]>([]);
   const [cachedCount, setCachedCount] = useState(0);
   const [totalCount, setTotalCount] = useState(0);
@@ -511,6 +541,7 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(20);
+  const [resolvingId, setResolvingId] = useState<number | null>(null);
   const [previewState, setPreviewState] = useState<{
     images: DuplicateImageItem[];
     index: number;
@@ -529,6 +560,15 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
   const scrollToTopBtnRef = useRef<HTMLButtonElement | null>(null);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const lastScrollTopRef = useRef(0);
+  const hasChangedRef = useRef(false);
+
+  const handleClose = useCallback(() => {
+    if (hasChangedRef.current) {
+      hasChangedRef.current = false;
+      onDataChanged?.();
+    }
+    onClose();
+  }, [onClose, onDataChanged]);
 
   // Escキーでモーダルを閉じる処理（子モーダルが開いていればそちらを優先して閉じる） & 背景スクロールロック
   useEffect(() => {
@@ -544,7 +584,7 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
         } else if (previewState) {
           setPreviewState(null);
         } else {
-          onClose();
+          handleClose();
         }
       }
     };
@@ -554,7 +594,7 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
       document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isOpen, onClose, tagModalInfo.isOpen, previewState]);
+  }, [isOpen, handleClose, tagModalInfo.isOpen, previewState]);
 
   // モーダル内スクロール検知（一番上に戻るボタン制御：300pxより下かつ上スクロール時のみ表示）
   const handleContainerScroll = useCallback(() => {
@@ -670,6 +710,48 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
     }
   };
 
+  const handleResolveImage = async (group: DuplicateGroup, targetImg: DuplicateImageItem) => {
+    const keepImages = group.images.filter((img) => img.id !== targetImg.id);
+    if (keepImages.length === 0) return;
+
+    const inheritMessage = targetImg.is_favorite
+      ? "\n\n以下のデータが残す側の画像へ自動で引き継がれます：\n・お気に入り登録状態 (♥)"
+      : "";
+
+    const confirmed = window.confirm(
+      `[${formatFolderLabel(targetImg.folder)}] ${targetImg.filename}\n(${targetImg.width}×${targetImg.height} / ${formatFileSize(targetImg.file_size)})\nをゴミ箱へ移動しますか？${inheritMessage}`
+    );
+    if (!confirmed) return;
+
+    setResolvingId(targetImg.id);
+    try {
+      const res = await fetch(`${API_BASE_URL}/duplicates/resolve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          trash_id: targetImg.id,
+          keep_ids: keepImages.map((img) => img.id),
+          merge_metadata: true,
+        }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => null);
+        throw new Error(errBody?.detail || `HTTP ${res.status}`);
+      }
+      hasChangedRef.current = true;
+      await fetchDuplicateData(false);
+    } catch (err) {
+      console.error("削除（引き継ぎ）エラー:", err);
+      alert(
+        err instanceof Error
+          ? `削除（引き継ぎ）エラー: ${err.message}`
+          : "ゴミ箱への移動に失敗しました"
+      );
+    } finally {
+      setResolvingId(null);
+    }
+  };
+
   if (!isOpen) return null;
 
   const isScanning = !!scanStatus?.is_scanning;
@@ -698,7 +780,7 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
             <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleClose}
                 className="p-2 text-zinc-400 hover:text-white hover:bg-zinc-800 rounded-md transition-colors shrink-0 cursor-pointer"
                 title="閉じる"
               >
@@ -802,6 +884,7 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
                 key={group.group_id}
                 group={group}
                 groupIndex={index}
+                resolvingId={resolvingId}
                 onOpenPreview={(g, imgIdx) =>
                   setPreviewState({ images: g.images, index: imgIdx })
                 }
@@ -812,6 +895,7 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
                     tags,
                   })
                 }
+                onResolveImage={handleResolveImage}
               />
             ))}
             {visibleCount < groups.length && (

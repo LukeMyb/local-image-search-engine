@@ -443,7 +443,7 @@ export default function Home() {
 
   // 画面最上部でさらに上方向へスクロール（下へスワイプ）した時にグリッドを再読み込みする処理
   useEffect(() => {
-    if (selectedImage || isDrawerOpen || isSaveDialogOpen || isSettingsOpen || isSuggestOpen || hasPrev) {
+    if (selectedImage || isDrawerOpen || isSaveDialogOpen || isSettingsOpen || isDuplicatesOpen || isSuggestOpen || hasPrev) {
       pullStartRef.current = null;
       pullDistanceRef.current = 0;
       setPullDistance(0);
@@ -521,14 +521,14 @@ export default function Home() {
       window.removeEventListener("touchend", handleTouchEnd);
       window.removeEventListener("touchcancel", handleTouchEnd);
     };
-  }, [selectedImage, isDrawerOpen, isSaveDialogOpen, isSettingsOpen, isSuggestOpen, hasPrev, reloadGrid]);
+  }, [selectedImage, isDrawerOpen, isSaveDialogOpen, isSettingsOpen, isDuplicatesOpen, isSuggestOpen, hasPrev, reloadGrid]);
 
   // PCの「r」キーでグリッドを再読み込みする処理
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key !== "r" && e.key !== "R") return;
-      if (selectedImage || isDrawerOpen || isSaveDialogOpen || isSettingsOpen) return;
+      if (selectedImage || isDrawerOpen || isSaveDialogOpen || isSettingsOpen || isDuplicatesOpen) return;
 
       const target = e.target as HTMLElement | null;
       if (
@@ -545,7 +545,7 @@ export default function Home() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [selectedImage, isDrawerOpen, isSaveDialogOpen, isSettingsOpen, reloadGrid]);
+  }, [selectedImage, isDrawerOpen, isSaveDialogOpen, isSettingsOpen, isDuplicatesOpen, reloadGrid]);
 
   // 類似画像検索（同じ髪色・目の色＋設定ON時は周囲画像からチャームポイント抽出）を実行する関数
   const executeSearchSimilar = useCallback(async (image: any) => {
@@ -1155,6 +1155,7 @@ export default function Home() {
       <DuplicateModal
         isOpen={isDuplicatesOpen}
         onClose={() => setIsDuplicatesOpen(false)}
+        onDataChanged={reloadGrid}
       />
 
       {/* コントロールバーの処理 */}

@@ -1061,6 +1061,77 @@ class ImageDatabase:
             })
         return results
 
+    def resolve_duplicate_image(
+        self,
+        trash_id: int,
+        keep_ids: list[int],
+        merge_metadata: bool = True,
+    ) -> dict:
+        """
+        重複画像の1枚をゴミ箱（data/trash/）へ論理削除する。
+        merge_metadata=True の場合、削除側がお気に入り(is_favorite=1)であれば
+        残す側（keep_ids）へお気に入り状態を引き継いでからゴミ箱へ移動する。
+        """
+        cursor = self.conn.cursor()
+        cursor.execute(
+            "SELECT id, file_path, is_deleted, is_favorite FROM images WHERE id = ?",
+            (trash_id,),
+        )
+        target_row = cursor.fetchone()
+        if not target_row:
+            return {"trashed": False, "trashed_id": None, "inherited_favorite": False, "error": "対象の画像が見つかりません"}
+        if target_row["is_deleted"] == 1:
+            return {"trashed": False, "trashed_id": None, "inherited_favorite": False, "error": "すでにゴミ箱へ移動済みです"}
+
+        valid_keep_ids = [kid for kid in keep_ids if kid != trash_id]
+        if valid_keep_ids:
+            placeholders = ",".join(["?"] * len(valid_keep_ids))
+            cursor.execute(
+                f"SELECT id FROM images WHERE id IN ({placeholders}) AND is_deleted = 0",
+                valid_keep_ids,
+            )
+            valid_keep_ids = [r["id"] for r in cursor.fetchall()]
+
+        inherited_favorite = False
+        was_favorite = target_row["is_favorite"] == 1
+
+        if was_favorite:
+            if not merge_metadata or not valid_keep_ids:
+                return {
+                    "trashed": False,
+                    "trashed_id": None,
+                    "inherited_favorite": False,
+                    "error": "お気に入り画像は引き継ぎ先なしでゴミ箱へ移動できません",
+                }
+            # 残す側へお気に入りを引き継ぎ、削除側の保護フラグを解除してから論理削除する
+            placeholders = ",".join(["?"] * len(valid_keep_ids))
+            cursor.execute(
+                f"UPDATE images SET is_favorite = 1 WHERE id IN ({placeholders})",
+                valid_keep_ids,
+            )
+            cursor.execute("UPDATE images SET is_favorite = 0 WHERE id = ?", (trash_id,))
+            self.conn.commit()
+            inherited_favorite = True
+
+        trashed_ids = self.trash_images([trash_id])
+        if not trashed_ids:
+            # 移動に失敗した場合はお気に入りフラグを元に戻す
+            if was_favorite:
+                cursor.execute("UPDATE images SET is_favorite = 1 WHERE id = ?", (trash_id,))
+                self.conn.commit()
+            return {
+                "trashed": False,
+                "trashed_id": None,
+                "inherited_favorite": False,
+                "error": "ファイル移動に失敗しました（ファイルが存在しないかロックされている可能性があります）",
+            }
+
+        return {
+            "trashed": True,
+            "trashed_id": trash_id,
+            "inherited_favorite": inherited_favorite,
+        }
+
 # --- ここから単体テスト用コード ---
 if __name__ == "__main__":
     import sys
