@@ -52,6 +52,19 @@ class DuplicateResolveRequest(BaseModel):
     keep_ids: List[int]
     merge_metadata: bool = True
 
+# 重複画像の一括削除リクエストのデータ型定義
+class DuplicateResolveBatchItem(BaseModel):
+    keep_id: int
+    trash_ids: List[int]
+
+class DuplicateResolveBatchRequest(BaseModel):
+    items: List[DuplicateResolveBatchItem]
+    merge_metadata: bool = True
+
+# 重複候補の除外（重複ではない）リクエストのデータ型定義
+class DuplicateIgnoreRequest(BaseModel):
+    image_ids: List[int]
+
 from contextlib import asynccontextmanager
 
 @asynccontextmanager
@@ -428,6 +441,55 @@ def resolve_duplicate(data: DuplicateResolveRequest):
             detail=result.get("error", "ゴミ箱への移動に失敗しました"),
         )
     return {"status": "success", **result}
+
+# 重複画像の一括削除（一致度100%グループ等）エンドポイント
+@app.post("/duplicates/resolve-batch")
+def resolve_duplicates_batch(data: DuplicateResolveBatchRequest):
+    """
+    複数グループの重複画像を一括でゴミ箱(data/trash/)へ移動する。
+    各グループで keep_id を残し、お気に入り状態を引き継いで trash_ids を論理削除する。
+    """
+    trashed_ids: List[int] = []
+    inherited_favorite_count = 0
+    failed: List[dict] = []
+
+    for item in data.items:
+        for trash_id in item.trash_ids:
+            if trash_id == item.keep_id:
+                continue
+            res = search_manager.db.resolve_duplicate_image(
+                trash_id=trash_id,
+                keep_ids=[item.keep_id],
+                merge_metadata=data.merge_metadata,
+            )
+            if res["trashed"]:
+                trashed_ids.append(trash_id)
+                if res.get("inherited_favorite"):
+                    inherited_favorite_count += 1
+            else:
+                failed.append({
+                    "id": trash_id,
+                    "error": res.get("error", "移動に失敗しました"),
+                })
+
+    return {
+        "status": "success",
+        "trashed_ids": trashed_ids,
+        "trashed_count": len(trashed_ids),
+        "inherited_favorite_count": inherited_favorite_count,
+        "failed": failed,
+    }
+
+# 重複候補を「重複ではない」として除外登録するエンドポイント
+@app.post("/duplicates/ignore")
+def ignore_duplicate_group(data: DuplicateIgnoreRequest):
+    """
+    指定された画像ID群を「重複ではない」ペアとして記録し、今後の重複一覧から除外する
+    """
+    if len(data.image_ids) < 2:
+        raise HTTPException(status_code=400, detail="除外するには2枚以上の画像IDが必要です")
+    pair_count = search_manager.db.add_ignored_duplicate_pairs(data.image_ids)
+    return {"status": "success", "ignored_pair_count": pair_count}
 
 if __name__ == "__main__":
     import os

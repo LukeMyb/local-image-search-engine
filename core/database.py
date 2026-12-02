@@ -169,6 +169,16 @@ class ImageDatabase:
                 value TEXT NOT NULL
             )
         ''')
+
+        # 重複検出から除外する画像ペア（表情差分など意図的に両方残すペア）
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS duplicate_ignored_pairs (
+                image_id_a INTEGER NOT NULL,
+                image_id_b INTEGER NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (image_id_a, image_id_b)
+            )
+        ''')
         
         self.conn.commit()
 
@@ -1131,6 +1141,33 @@ class ImageDatabase:
             "trashed_id": trash_id,
             "inherited_favorite": inherited_favorite,
         }
+
+    def add_ignored_duplicate_pairs(self, image_ids: list[int]) -> int:
+        """
+        指定された画像ID群のすべての組み合わせを「重複ではない（除外）」ペアとして登録する。
+        """
+        unique_ids = sorted(set(int(i) for i in image_ids))
+        if len(unique_ids) < 2:
+            return 0
+        pairs = []
+        for idx in range(len(unique_ids)):
+            for jdx in range(idx + 1, len(unique_ids)):
+                pairs.append((unique_ids[idx], unique_ids[jdx]))
+        cursor = self.conn.cursor()
+        cursor.executemany(
+            "INSERT OR IGNORE INTO duplicate_ignored_pairs (image_id_a, image_id_b) VALUES (?, ?)",
+            pairs,
+        )
+        self.conn.commit()
+        return len(pairs)
+
+    def get_ignored_duplicate_pairs(self) -> set[tuple[int, int]]:
+        """
+        除外登録されている画像IDペア (a < b) の集合を返す。
+        """
+        cursor = self.conn.cursor()
+        cursor.execute("SELECT image_id_a, image_id_b FROM duplicate_ignored_pairs")
+        return {(int(row["image_id_a"]), int(row["image_id_b"])) for row in cursor.fetchall()}
 
 # --- ここから単体テスト用コード ---
 if __name__ == "__main__":

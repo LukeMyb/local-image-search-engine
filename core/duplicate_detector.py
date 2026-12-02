@@ -260,7 +260,8 @@ class DuplicateDetector:
             # Phase 2: 2段階重複検出（第1段階: pHash+アスペクト比 / 第2段階: RGB精密比較）
             # ---------------------------------------------------------
             images = db.get_hashed_images(folder=target_folder)
-            detected_groups = self._detect_duplicate_groups(images)
+            ignored_pairs = db.get_ignored_duplicate_pairs()
+            detected_groups = self._detect_duplicate_groups(images, ignored_pairs=ignored_pairs)
 
             scanned_at = time.time()
             with self._lock:
@@ -281,7 +282,11 @@ class DuplicateDetector:
             if db is not None:
                 db.close()
 
-    def _detect_duplicate_groups(self, images: list[dict]) -> list[dict]:
+    def _detect_duplicate_groups(
+        self,
+        images: list[dict],
+        ignored_pairs: Optional[set[tuple[int, int]]] = None,
+    ) -> list[dict]:
         """
         ハッシュ済み画像リストから2段階方式で重複グループを検出する。
         戻り値: [{"group_id": str, "similarity": float, "image_ids": [int, ...]}]
@@ -289,6 +294,7 @@ class DuplicateDetector:
         n = len(images)
         if n < 2:
             return []
+        ignored = ignored_pairs or set()
 
         # アスペクト比で昇順ソートし、比較対象を ±aspect_tolerance の範囲に限定する
         indexed = []
@@ -325,8 +331,13 @@ class DuplicateDetector:
 
             dists = _hamming_distances_u64(hashes[i], hashes[i + 1 : right])
             hit_offsets = np.nonzero(dists <= self.max_hamming)[0]
+            id_i = sorted_imgs[i]["id"]
             for offset in hit_offsets:
                 j = i + 1 + int(offset)
+                id_j = sorted_imgs[j]["id"]
+                pair_key = (id_i, id_j) if id_i < id_j else (id_j, id_i)
+                if pair_key in ignored:
+                    continue
                 candidate_pairs.append((i, j, int(dists[offset])))
 
         total_candidates = len(candidate_pairs)
@@ -437,12 +448,27 @@ class DuplicateDetector:
         # DBから未削除・ハッシュ済み画像をID辞書で取得
         all_images = db.get_hashed_images(folder=None)
         img_map = {img["id"]: img for img in all_images}
+        ignored_pairs = db.get_ignored_duplicate_pairs()
 
         hydrated_groups = []
         for g in cached_groups:
             imgs = [img_map[iid] for iid in g.get("image_ids", []) if iid in img_map]
             if len(imgs) < 2:
                 continue
+            # グループ内のすべてのペアが除外登録済みであれば表示しない
+            if ignored_pairs:
+                has_unignored_pair = False
+                for a_idx in range(len(imgs)):
+                    for b_idx in range(a_idx + 1, len(imgs)):
+                        ida, idb = imgs[a_idx]["id"], imgs[b_idx]["id"]
+                        key = (ida, idb) if ida < idb else (idb, ida)
+                        if key not in ignored_pairs:
+                            has_unignored_pair = True
+                            break
+                    if has_unignored_pair:
+                        break
+                if not has_unignored_pair:
+                    continue
             if target_folder and not any(img["folder"] == target_folder for img in imgs):
                 continue
 

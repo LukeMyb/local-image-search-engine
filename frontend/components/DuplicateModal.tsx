@@ -15,6 +15,7 @@ import {
   ChevronRight,
   Loader2,
   Trash2,
+  EyeOff,
 } from "lucide-react";
 import { API_BASE_URL } from "../lib/config";
 
@@ -109,16 +110,22 @@ function DuplicateGroupCard({
   group,
   groupIndex,
   resolvingId,
+  ignoringGroupId,
+  isBulkResolving,
   onOpenPreview,
   onOpenTags,
   onResolveImage,
+  onIgnoreGroup,
 }: {
   group: DuplicateGroup;
   groupIndex: number;
   resolvingId: number | null;
+  ignoringGroupId: string | null;
+  isBulkResolving: boolean;
   onOpenPreview: (group: DuplicateGroup, imageIndex: number) => void;
   onOpenTags: (filename: string, tags: string[]) => void;
   onResolveImage: (group: DuplicateGroup, targetImg: DuplicateImageItem) => void;
+  onIgnoreGroup: (group: DuplicateGroup) => void;
 }) {
   // グループ内での最大解像度・最大ファイルサイズを計算（優れている方をハイライトするため）
   const { maxPixels, minPixels, maxSize, minSize } = useMemo(() => {
@@ -154,6 +161,19 @@ function DuplicateGroupCard({
               {group.image_count}枚重複
             </span>
           )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={isBulkResolving || resolvingId !== null || ignoringGroupId !== null}
+            onClick={() => onIgnoreGroup(group)}
+            className="px-2.5 py-1 text-xs font-medium bg-zinc-700/80 hover:bg-zinc-600 text-zinc-200 rounded-md transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            title="表情差分など両方残したい場合、このグループを今後の重複候補から除外します"
+          >
+            <EyeOff size={13} />
+            <span>{ignoringGroupId === group.group_id ? "除外中..." : "重複ではない"}</span>
+          </button>
         </div>
       </div>
 
@@ -280,12 +300,12 @@ function DuplicateGroupCard({
                 {/* 引き継ぎ削除ボタン */}
                 <button
                   type="button"
-                  disabled={resolvingId !== null}
+                  disabled={isBulkResolving || resolvingId !== null || ignoringGroupId !== null}
                   onClick={() => onResolveImage(group, img)}
                   className={`mt-1.5 w-full py-2 px-2 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
                     resolvingId === img.id
                       ? "bg-red-900/40 text-red-300 cursor-wait border border-red-800/50"
-                      : resolvingId !== null
+                      : isBulkResolving || resolvingId !== null || ignoringGroupId !== null
                         ? "bg-zinc-800 text-zinc-500 cursor-not-allowed"
                         : "bg-red-950/60 hover:bg-red-900/80 text-red-200 hover:text-white border border-red-800/60 cursor-pointer"
                   }`}
@@ -542,6 +562,8 @@ export default function DuplicateModal({
   const [error, setError] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(20);
   const [resolvingId, setResolvingId] = useState<number | null>(null);
+  const [isBulkResolving, setIsBulkResolving] = useState(false);
+  const [ignoringGroupId, setIgnoringGroupId] = useState<string | null>(null);
   const [previewState, setPreviewState] = useState<{
     images: DuplicateImageItem[];
     index: number;
@@ -752,6 +774,105 @@ export default function DuplicateModal({
     }
   };
 
+  const exactMatchGroups = useMemo(
+    () => groups.filter((g) => g.similarity >= 100.0 && g.images.length >= 2),
+    [groups]
+  );
+
+  const { exactTrashCount, exactTrashBytes } = useMemo(() => {
+    let count = 0;
+    let bytes = 0;
+    for (const g of exactMatchGroups) {
+      for (let i = 1; i < g.images.length; i++) {
+        count += 1;
+        bytes += g.images[i].file_size || 0;
+      }
+    }
+    return { exactTrashCount: count, exactTrashBytes: bytes };
+  }, [exactMatchGroups]);
+
+  const handleBulkResolveExactMatches = async () => {
+    if (exactMatchGroups.length === 0 || isBulkResolving) return;
+
+    const confirmed = window.confirm(
+      `一致度 100.0% の重複グループ ${exactMatchGroups.length} 組（削除対象: 計 ${exactTrashCount} 枚 / ${formatFileSize(exactTrashBytes)}）を一括でゴミ箱へ移動しますか？\n\n※各グループで最も高画質・大容量の1枚（左端のカード）を残し、お気に入り状態を引き継いで残りをゴミ箱へ移動します。`
+    );
+    if (!confirmed) return;
+
+    setIsBulkResolving(true);
+    try {
+      const items = exactMatchGroups.map((g) => ({
+        keep_id: g.images[0].id,
+        trash_ids: g.images.slice(1).map((img) => img.id),
+      }));
+
+      const res = await fetch(`${API_BASE_URL}/duplicates/resolve-batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items,
+          merge_metadata: true,
+        }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => null);
+        throw new Error(errBody?.detail || `HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      if ((data.trashed_count ?? 0) > 0) {
+        hasChangedRef.current = true;
+      }
+      await fetchDuplicateData(false);
+
+      if (data.failed && data.failed.length > 0) {
+        alert(
+          `${data.trashed_count}枚をゴミ箱へ移動しました（${data.failed.length}枚は移動できませんでした）。`
+        );
+      }
+    } catch (err) {
+      console.error("一括削除エラー:", err);
+      alert(
+        err instanceof Error
+          ? `一括削除エラー: ${err.message}`
+          : "一括削除に失敗しました"
+      );
+    } finally {
+      setIsBulkResolving(false);
+    }
+  };
+
+  const handleIgnoreGroup = async (group: DuplicateGroup) => {
+    const confirmed = window.confirm(
+      `このグループ（${group.images.length}枚）を「重複ではない」として除外しますか？\n\n※画像は削除されず、今後の重複確認一覧に表示されなくなります。`
+    );
+    if (!confirmed) return;
+
+    setIgnoringGroupId(group.group_id);
+    try {
+      const res = await fetch(`${API_BASE_URL}/duplicates/ignore`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          image_ids: group.images.map((img) => img.id),
+        }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => null);
+        throw new Error(errBody?.detail || `HTTP ${res.status}`);
+      }
+      await fetchDuplicateData(false);
+    } catch (err) {
+      console.error("除外登録エラー:", err);
+      alert(
+        err instanceof Error
+          ? `除外登録エラー: ${err.message}`
+          : "除外登録に失敗しました"
+      );
+    } finally {
+      setIgnoringGroupId(null);
+    }
+  };
+
   if (!isOpen) return null;
 
   const isScanning = !!scanStatus?.is_scanning;
@@ -852,6 +973,33 @@ export default function DuplicateModal({
               </div>
             </div>
           )}
+
+          {/* 一致度100%の一括削除バー */}
+          {!loading && exactMatchGroups.length > 0 && (
+            <div className="bg-emerald-950/30 border border-emerald-800/50 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-zinc-300">
+                一致度100%:{" "}
+                <span className="font-bold text-emerald-300">{exactMatchGroups.length}組</span>
+                <span className="text-zinc-400">
+                  （削除対象 {exactTrashCount}枚 / {formatFileSize(exactTrashBytes)}）
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleBulkResolveExactMatches}
+                disabled={isBulkResolving || resolvingId !== null || ignoringGroupId !== null}
+                className="px-3 py-1.5 rounded-md text-xs font-medium bg-red-700 hover:bg-red-600 text-white transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                title="一致度100%の各グループで1枚（高画質・大容量優先）を残し、お気に入りを引き継いで残りを一括でゴミ箱へ移動します"
+              >
+                <Trash2 size={13} className="shrink-0" />
+                <span>
+                  {isBulkResolving
+                    ? "一括削除中..."
+                    : `100%一致を一括削除 (${exactMatchGroups.length}組)`}
+                </span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -885,6 +1033,8 @@ export default function DuplicateModal({
                 group={group}
                 groupIndex={index}
                 resolvingId={resolvingId}
+                ignoringGroupId={ignoringGroupId}
+                isBulkResolving={isBulkResolving}
                 onOpenPreview={(g, imgIdx) =>
                   setPreviewState({ images: g.images, index: imgIdx })
                 }
@@ -896,6 +1046,7 @@ export default function DuplicateModal({
                   })
                 }
                 onResolveImage={handleResolveImage}
+                onIgnoreGroup={handleIgnoreGroup}
               />
             ))}
             {visibleCount < groups.length && (
