@@ -1020,6 +1020,47 @@ class ImageDatabase:
             "cached_count": cached_count,
         }
 
+    def get_hashed_images(self, folder: str | None = None) -> list[dict]:
+        """
+        重複比較用にハッシュ計算済み（未削除・有効pHashあり）の画像レコード一覧を返す。
+        """
+        cursor = self.conn.cursor()
+        cursor.execute(
+            '''
+            SELECT id, file_path, file_mtime, phash, width, height, file_size, is_favorite, tags_combined
+            FROM images
+            WHERE is_deleted = 0
+              AND is_hashed = 1
+              AND phash IS NOT NULL
+              AND width > 0
+              AND height > 0
+            ORDER BY id
+            '''
+        )
+        results = []
+        for row in cursor.fetchall():
+            folder_name = self.extract_folder_name(row["file_path"])
+            if folder and folder_name != folder:
+                continue
+            tags_str = row["tags_combined"] or ""
+            tags_list = [t for t in tags_str.split() if t]
+            results.append({
+                "id": row["id"],
+                "file_path": row["file_path"],
+                "folder": folder_name,
+                "filename": Path(row["file_path"]).name,
+                "ext": Path(row["file_path"]).suffix.lstrip(".").upper(),
+                "file_mtime": row["file_mtime"],
+                "phash": row["phash"],
+                "width": row["width"] or 0,
+                "height": row["height"] or 0,
+                "file_size": row["file_size"] or 0,
+                "is_favorite": int(row["is_favorite"] or 0),
+                "tag_count": len(tags_list),
+                "tags": tags_list,
+            })
+        return results
+
 # --- ここから単体テスト用コード ---
 if __name__ == "__main__":
     import sys

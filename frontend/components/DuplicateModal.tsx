@@ -1,7 +1,15 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
-import { ArrowLeft, RefreshCw, Sparkles } from "lucide-react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import {
+  ArrowLeft,
+  ArrowUp,
+  RefreshCw,
+  Heart,
+  Tag,
+  Folder,
+  Sparkles,
+} from "lucide-react";
 import { API_BASE_URL } from "../lib/config";
 
 interface ScanStatus {
@@ -14,6 +22,28 @@ interface ScanStatus {
   last_scanned_at: number | null;
 }
 
+interface DuplicateImageItem {
+  id: number;
+  file_path: string;
+  folder: string;
+  filename: string;
+  ext: string;
+  file_mtime: number;
+  width: number;
+  height: number;
+  file_size: number;
+  is_favorite: number;
+  tag_count: number;
+  tags: string[];
+}
+
+interface DuplicateGroup {
+  group_id: string;
+  similarity: number;
+  image_count: number;
+  images: DuplicateImageItem[];
+}
+
 interface DuplicateModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -23,7 +53,175 @@ function formatFolderLabel(folder: string): string {
   return folder === "." ? "ルート (直下)" : folder;
 }
 
+function formatFileSize(bytes: number): string {
+  if (!bytes && bytes !== 0) return "-";
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function DuplicateGroupCard({
+  group,
+  groupIndex,
+}: {
+  group: DuplicateGroup;
+  groupIndex: number;
+}) {
+  // グループ内での最大解像度・最大ファイルサイズを計算（優れている方をハイライトするため）
+  const { maxPixels, minPixels, maxSize, minSize } = useMemo(() => {
+    const pixelsList = group.images.map((img) => (img.width || 0) * (img.height || 0));
+    const sizeList = group.images.map((img) => img.file_size || 0);
+    return {
+      maxPixels: Math.max(...pixelsList),
+      minPixels: Math.min(...pixelsList),
+      maxSize: Math.max(...sizeList),
+      minSize: Math.min(...sizeList),
+    };
+  }, [group.images]);
+
+  return (
+    <div className="bg-zinc-900/90 border border-zinc-800 rounded-xl overflow-hidden shadow-lg">
+      {/* グループヘッダー */}
+      <div className="px-3 py-2.5 md:px-4 md:py-3 bg-zinc-800/60 border-b border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-xs md:text-sm font-bold text-zinc-100">
+            グループ #{groupIndex + 1}
+          </span>
+          <span
+            className={`px-2 py-0.5 text-xs font-semibold rounded-full ${
+              group.similarity >= 99.5
+                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                : "bg-blue-500/20 text-blue-300 border border-blue-500/30"
+            }`}
+          >
+            一致度 {group.similarity.toFixed(1)}%
+          </span>
+          {group.image_count > 2 && (
+            <span className="px-2 py-0.5 text-xs bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded-full">
+              {group.image_count}枚重複
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* スマホでもPCでも横並び2列（grid-cols-2）で見比べられるカードグリッド */}
+      <div className="p-2.5 md:p-4 grid grid-cols-2 gap-2.5 md:gap-4">
+        {group.images.map((img) => {
+          const pixels = (img.width || 0) * (img.height || 0);
+          const isHigherRes = pixels > 0 && pixels === maxPixels && maxPixels > minPixels;
+          const isLargerSize =
+            img.file_size > 0 &&
+            img.file_size === maxSize &&
+            maxSize - minSize > 50 * 1024; // 50KB以上の差がある場合のみハイライト
+
+          return (
+            <div
+              key={img.id}
+              className="flex flex-col bg-[#202023] border border-zinc-800 rounded-lg overflow-hidden"
+            >
+              {/* プレビュー枠（クロップなしの全体表示で差分確認） */}
+              <div className="relative w-full aspect-2/3 max-h-64 md:max-h-80 bg-black flex items-center justify-center overflow-hidden">
+                <img
+                  src={`${API_BASE_URL}/image/${img.id}`}
+                  alt={img.filename}
+                  loading="lazy"
+                  className="w-full h-full object-contain bg-black"
+                />
+                {img.ext && (
+                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 text-[10px] font-bold font-mono rounded bg-black/75 text-zinc-200 border border-white/10">
+                    {img.ext}
+                  </span>
+                )}
+              </div>
+
+              {/* メタデータ比較欄 */}
+              <div className="p-2.5 md:p-3 flex flex-col gap-1.5 text-xs flex-1">
+                {/* フォルダ名 */}
+                <div className="flex items-center gap-1.5 text-zinc-300 font-medium truncate">
+                  <Folder size={13} className="text-blue-400 shrink-0" />
+                  <span className="truncate" title={formatFolderLabel(img.folder)}>
+                    {formatFolderLabel(img.folder)}
+                  </span>
+                </div>
+
+                {/* ファイル名 */}
+                <div
+                  className="text-zinc-400 font-mono text-[11px] truncate"
+                  title={img.filename}
+                >
+                  {img.filename}
+                </div>
+
+                {/* 解像度 */}
+                <div className="flex items-center justify-between gap-1 pt-1 border-t border-zinc-800/80">
+                  <span className="text-zinc-500">解像度</span>
+                  <div className="flex items-center gap-1">
+                    {isHigherRes && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded">
+                        高画質
+                      </span>
+                    )}
+                    <span
+                      className={`font-mono ${
+                        isHigherRes ? "text-emerald-300 font-bold" : "text-zinc-200"
+                      }`}
+                    >
+                      {img.width}×{img.height}
+                    </span>
+                  </div>
+                </div>
+
+                {/* ファイルサイズ */}
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-zinc-500">サイズ</span>
+                  <span
+                    className={`font-mono ${
+                      isLargerSize ? "text-emerald-300 font-semibold" : "text-zinc-200"
+                    }`}
+                  >
+                    {formatFileSize(img.file_size)}
+                  </span>
+                </div>
+
+                {/* お気に入り & タグ数 */}
+                <div className="flex items-center justify-between gap-1 pt-1 border-t border-zinc-800/80 mt-auto">
+                  <span
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium ${
+                      img.is_favorite
+                        ? "bg-rose-500/20 text-rose-300 border border-rose-500/30"
+                        : "text-zinc-500"
+                    }`}
+                  >
+                    <Heart
+                      size={12}
+                      className={img.is_favorite ? "fill-rose-400 text-rose-400" : ""}
+                    />
+                    <span>{img.is_favorite ? "お気に入り" : "なし"}</span>
+                  </span>
+
+                  <span
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] ${
+                      img.tag_count > 0
+                        ? "bg-zinc-800 text-zinc-200 border border-zinc-700"
+                        : "text-zinc-500"
+                    }`}
+                  >
+                    <Tag size={11} />
+                    <span>{img.tag_count}タグ</span>
+                  </span>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps) {
+  const [groups, setGroups] = useState<DuplicateGroup[]>([]);
   const [cachedCount, setCachedCount] = useState(0);
   const [totalCount, setTotalCount] = useState(0);
   const [folders, setFolders] = useState<string[]>([]);
@@ -31,6 +229,10 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
   const [scanStatus, setScanStatus] = useState<ScanStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const scrollToTopBtnRef = useRef<HTMLButtonElement | null>(null);
+  const lastScrollTopRef = useRef(0);
 
   // Escキーでモーダルを閉じる処理 & 背景スクロールロック
   useEffect(() => {
@@ -52,6 +254,28 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
     };
   }, [isOpen, onClose]);
 
+  // モーダル内スクロール検知（一番上に戻るボタン制御：300pxより下かつ上スクロール時のみ表示）
+  const handleContainerScroll = useCallback(() => {
+    const container = scrollContainerRef.current;
+    const btn = scrollToTopBtnRef.current;
+    if (!container || !btn) return;
+
+    const currentScrollTop = container.scrollTop;
+    const isScrollingUp = currentScrollTop < lastScrollTopRef.current;
+    const show = currentScrollTop > 300 && isScrollingUp;
+
+    if (show) {
+      btn.style.opacity = "1";
+      btn.style.pointerEvents = "auto";
+      btn.style.transform = "translateY(0)";
+    } else {
+      btn.style.opacity = "0";
+      btn.style.pointerEvents = "none";
+      btn.style.transform = "translateY(10px)";
+    }
+    lastScrollTopRef.current = currentScrollTop;
+  }, []);
+
   const fetchDuplicateData = useCallback(
     async (showSpinner = false) => {
       if (showSpinner) setLoading(true);
@@ -66,6 +290,7 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
           throw new Error(`HTTP ${res.status}`);
         }
         const data = await res.json();
+        setGroups(data.groups ?? []);
         setCachedCount(data.cached_count ?? 0);
         setTotalCount(data.total_count ?? 0);
         setFolders(data.folders ?? []);
@@ -117,7 +342,9 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
       }, 500);
     } catch (err) {
       console.error("スキャン開始エラー:", err);
-      setError(err instanceof Error ? `スキャン開始エラー: ${err.message}` : "スキャン開始に失敗しました");
+      setError(
+        err instanceof Error ? `スキャン開始エラー: ${err.message}` : "スキャン開始に失敗しました"
+      );
     }
   };
 
@@ -129,8 +356,19 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
       ? Math.round((scanStatus.current / scanStatus.total) * 100)
       : 0;
 
+  const scanPhaseLabel =
+    scanStatus?.phase === "comparing"
+      ? "重複候補を精密比較中..."
+      : scanStatus?.target_folder
+        ? `「${formatFolderLabel(scanStatus.target_folder)}」のハッシュを計算中...`
+        : "全フォルダのハッシュを計算中...";
+
   return (
-    <div className="fixed inset-0 z-50 bg-zinc-950 text-zinc-200 flex flex-col overflow-y-auto">
+    <div
+      ref={scrollContainerRef}
+      onScroll={handleContainerScroll}
+      className="fixed inset-0 z-50 bg-zinc-950 text-zinc-200 flex flex-col overflow-y-auto pb-16"
+    >
       {/* 上部固定ヘッダー */}
       <div className="sticky top-0 z-30 bg-zinc-900/95 backdrop-blur-md border-b border-zinc-800 px-3 py-3 md:px-6">
         <div className="max-w-6xl mx-auto flex flex-col gap-2.5">
@@ -149,7 +387,7 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
                   重複画像の確認
                 </h1>
                 <p className="text-xs text-zinc-400">
-                  検出: <span className="text-zinc-100 font-semibold">0</span> グループ
+                  検出: <span className="text-zinc-100 font-semibold">{groups.length}</span> グループ
                   <span className="mx-1.5 text-zinc-600">|</span>
                   キャッシュ済:{" "}
                   <span className="text-zinc-200 font-medium">{cachedCount}</span>
@@ -183,7 +421,7 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
                     ? "bg-blue-600/40 text-blue-200 cursor-not-allowed"
                     : "bg-blue-600 hover:bg-blue-500 text-white"
                 }`}
-                title="未キャッシュ画像の知覚ハッシュを計算します"
+                title="未キャッシュ画像のハッシュ計算と重複検出を実行します"
               >
                 <RefreshCw size={15} className={isScanning ? "animate-spin" : ""} />
                 <span>{isScanning ? "スキャン中..." : "スキャン"}</span>
@@ -195,11 +433,7 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
           {isScanning && scanStatus && (
             <div className="bg-zinc-800/80 border border-zinc-700 rounded-lg p-2.5 flex flex-col gap-1.5">
               <div className="flex items-center justify-between text-xs text-zinc-300">
-                <span>
-                  {scanStatus.target_folder
-                    ? `「${formatFolderLabel(scanStatus.target_folder)}」をスキャン中...`
-                    : "全フォルダをスキャン中..."}
-                </span>
+                <span>{scanPhaseLabel}</span>
                 <span className="font-mono">
                   {scanStatus.total > 0
                     ? `${scanStatus.current} / ${scanStatus.total} 件 (${scanProgressPercent}%)`
@@ -217,7 +451,7 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
         </div>
       </div>
 
-      {/* メイン領域 */}
+      {/* メインリスト領域 */}
       <div className="max-w-6xl w-full mx-auto p-3 md:p-6 flex-1 flex flex-col gap-4">
         {(error || scanStatus?.phase === "error") && (
           <div className="p-4 bg-red-950/50 border border-red-800/80 rounded-lg text-sm text-red-200">
@@ -227,22 +461,41 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
 
         {loading ? (
           <div className="py-16 text-center text-zinc-500 text-sm">
-            重複データを読み込み中...
+            重複画像グループを読み込み中...
           </div>
-        ) : (
+        ) : groups.length === 0 ? (
           <div className="py-16 px-4 text-center bg-zinc-900/50 border border-zinc-800/80 rounded-xl flex flex-col items-center gap-3">
             <Sparkles size={32} className="text-zinc-500" />
             <div className="text-sm md:text-base font-medium text-zinc-300">
-              {cachedCount > 0 && cachedCount >= totalCount
-                ? "ハッシュのキャッシュが完了しています"
-                : "重複画像の検出はまだ行われていません"}
+              重複している画像は見つかりませんでした
             </div>
             <p className="text-xs text-zinc-500 max-w-md">
-              右上の「スキャン」ボタンを押すと、未キャッシュ画像の知覚ハッシュと解像度・ファイルサイズが計算されキャッシュされます。（Step 2 で重複グループ一覧を表示します）
+              まだスキャンしていないフォルダがある場合は、右上の「スキャン」ボタンを押すとハッシュ計算と重複検出が行われます。
             </p>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-4">
+            {groups.map((group, index) => (
+              <DuplicateGroupCard
+                key={group.group_id}
+                group={group}
+                groupIndex={index}
+              />
+            ))}
           </div>
         )}
       </div>
+
+      {/* 一番上に戻るボタン */}
+      <button
+        ref={scrollToTopBtnRef}
+        type="button"
+        onClick={() => scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
+        className="fixed bottom-6 right-6 p-3 bg-zinc-800/50 text-white rounded-full shadow-lg backdrop-blur-md transition-all duration-300 hover:bg-zinc-700/80 z-40 opacity-0 pointer-events-none translate-y-2 border border-zinc-700/50 cursor-pointer"
+        title="一番上に戻る"
+      >
+        <ArrowUp size={24} />
+      </button>
     </div>
   );
 }
