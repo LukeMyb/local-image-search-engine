@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback } from "react";
-import { RotateCw, Zap, Loader2, Feather, Settings, MoreHorizontal, Copy } from "lucide-react";
+import { RotateCw, Zap, Loader2, Feather, Settings, MoreHorizontal, Copy, Undo2, X } from "lucide-react";
 import { useSystemUI } from "../hooks/useSystemUI";
 import { useImageSearch } from "../hooks/useImageSearch";
 import { useDrawerSwipe } from "../hooks/useDrawerSwipe";
@@ -15,6 +15,12 @@ import SettingsModal from "../components/SettingsModal";
 import DuplicateModal from "../components/DuplicateModal";
 
 import { API_BASE_URL } from "../lib/config";
+import {
+  TrashHistoryEntry,
+  MAX_TRASH_HISTORY,
+  loadTrashHistory,
+  saveTrashHistory,
+} from "../lib/trashHistory";
 
 // 検索結果のデータ構造を定義
 interface SearchResult {
@@ -57,6 +63,67 @@ export default function Home() {
 
   // 重複確認モーダルの開閉状態を管理
   const [isDuplicatesOpen, setIsDuplicatesOpen] = useState(false);
+  // Undo実行時に重複確認モーダルの一覧を再同期するためのトリガー
+  const [duplicateRefreshTrigger, setDuplicateRefreshTrigger] = useState(0);
+
+  // 直近のゴミ箱移動履歴（最大10操作・sessionStorage保持）とトースト通知の状態
+  const [trashHistory, setTrashHistory] = useState<TrashHistoryEntry[]>([]);
+  const trashHistoryRef = useRef<TrashHistoryEntry[]>([]);
+  const [isUndoingTrash, setIsUndoingTrash] = useState(false);
+  const [undoToast, setUndoToast] = useState<{
+    message: string;
+    kind: "trashed" | "restored" | "error";
+    remainingCount: number;
+  } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showUndoToast = useCallback(
+    (
+      message: string,
+      kind: "trashed" | "restored" | "error",
+      remainingCount: number,
+      durationMs = 5500
+    ) => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+      setUndoToast({ message, kind, remainingCount });
+      toastTimerRef.current = setTimeout(() => {
+        setUndoToast(null);
+        toastTimerRef.current = null;
+      }, durationMs);
+    },
+    []
+  );
+
+  const dismissUndoToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setUndoToast(null);
+  }, []);
+
+  const pushTrashHistory = useCallback(
+    (entry: TrashHistoryEntry) => {
+      if (!entry.ids || entry.ids.length === 0) return;
+      const next = [...trashHistoryRef.current, entry].slice(-MAX_TRASH_HISTORY);
+      trashHistoryRef.current = next;
+      setTrashHistory(next);
+      saveTrashHistory(next);
+      showUndoToast(entry.label, "trashed", next.length, 5500);
+    },
+    [showUndoToast]
+  );
+
+  useEffect(() => {
+    const restored = loadTrashHistory();
+    trashHistoryRef.current = restored;
+    setTrashHistory(restored);
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   // ヘッダー右上の「...」メニューの開閉状態と外クリック検知用Ref
   const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
@@ -374,8 +441,14 @@ export default function Home() {
     const trashed = await trashImages([imageId]);
     if (trashed.length > 0) {
       setSelectedImage(nextCandidate);
+      pushTrashHistory({
+        ids: trashed,
+        label: "1枚の画像をゴミ箱へ移動しました",
+        source: "viewer",
+        timestamp: Date.now(),
+      });
     }
-  }, [results, selectedImage, trashImages]);
+  }, [results, selectedImage, trashImages, pushTrashHistory]);
 
   // 選択モードで選択された複数画像を一括で論理削除する処理
   const handleTrashSelected = useCallback(async () => {
@@ -384,8 +457,14 @@ export default function Home() {
     if (trashed.length > 0) {
       setSelectedIds([]);
       setIsSelectionMode(false);
+      pushTrashHistory({
+        ids: trashed,
+        label: `${trashed.length}枚の画像をゴミ箱へ移動しました`,
+        source: "selection",
+        timestamp: Date.now(),
+      });
     }
-  }, [selectedIds, hasFavoriteInSelection, trashImages]);
+  }, [selectedIds, hasFavoriteInSelection, trashImages, pushTrashHistory]);
 
   // ゴミ箱表示中：ビューアーから1枚の画像を復元し、前後の画像へ切り替える処理
   const handleRestoreInViewer = useCallback(async (imageId: number) => {
@@ -434,6 +513,96 @@ export default function Home() {
       isRandomSorted ? randomSeed : null
     );
   }, [query, sortOrder, isRandomSorted, randomSeed, isFavoriteFilter, isTrashFilter, handleSearch]);
+
+  // 直前のゴミ箱移動を1操作分元に戻す（Undo）処理
+  const handleUndoTrash = useCallback(async () => {
+    if (isUndoingTrash) return;
+    const current = trashHistoryRef.current;
+    if (current.length === 0) return;
+
+    const latest = current[current.length - 1];
+    setIsUndoingTrash(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/images/restore`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: latest.ids }),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      const restoredIds: number[] = data.restored_ids || [];
+
+      // 重複削除でお気に入り引き継ぎが発生していた場合はお気に入り状態もロールバック
+      if (latest.favoriteRollback) {
+        const favTargets = [
+          ...latest.favoriteRollback.restoreFavoriteIds.filter((id) =>
+            restoredIds.includes(id)
+          ),
+          ...latest.favoriteRollback.unfavoriteIds,
+        ];
+        for (const favId of favTargets) {
+          await fetch(`${API_BASE_URL}/favorite/${favId}`, {
+            method: "POST",
+          }).catch(() => {});
+        }
+      }
+
+      const nextHistory = current.slice(0, -1);
+      trashHistoryRef.current = nextHistory;
+      setTrashHistory(nextHistory);
+      saveTrashHistory(nextHistory);
+
+      // メインギャラリーおよび重複確認モーダルを最新状態へ同期
+      reloadGrid();
+      if (isDuplicatesOpen) {
+        setDuplicateRefreshTrigger((n) => n + 1);
+      }
+
+      const count = restoredIds.length > 0 ? restoredIds.length : latest.ids.length;
+      showUndoToast(
+        `${count}枚の画像を元の場所へ復元しました`,
+        "restored",
+        nextHistory.length,
+        4500
+      );
+    } catch (error) {
+      console.error("削除の元に戻すエラー:", error);
+      showUndoToast(
+        "画像の復元に失敗しました",
+        "error",
+        trashHistoryRef.current.length,
+        4500
+      );
+    } finally {
+      setIsUndoingTrash(false);
+    }
+  }, [isUndoingTrash, isDuplicatesOpen, reloadGrid, showUndoToast]);
+
+  // Ctrl+Z (Mac: Cmd+Z) で直前のゴミ箱移動を元に戻すショートカット
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+      if (e.key.toLowerCase() !== "z") return;
+
+      const target = e.target as HTMLElement | null;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+
+      if (trashHistoryRef.current.length === 0) return;
+      e.preventDefault();
+      handleUndoTrash();
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [handleUndoTrash]);
 
   // 画面最上部でのプルリフレッシュ（下引っ張り再読み込み）用のStateとRef
   const [pullDistance, setPullDistance] = useState(0);
@@ -1157,7 +1326,54 @@ export default function Home() {
         onClose={() => setIsDuplicatesOpen(false)}
         onDataChanged={reloadGrid}
         confirmTrash={confirmTrashInViewer}
+        onTrashed={pushTrashHistory}
+        refreshTrigger={duplicateRefreshTrigger}
       />
+
+      {/* 削除・復元のUndoトースト通知（ビューアーや重複モーダルより手前に表示） */}
+      {undoToast && (
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[70] w-[calc(100%-1.5rem)] max-w-md pointer-events-auto">
+          <div
+            className={`px-3.5 py-2.5 rounded-xl border shadow-2xl backdrop-blur-md flex items-center justify-between gap-2.5 text-xs md:text-sm ${
+              undoToast.kind === "error"
+                ? "bg-red-950/95 border-red-700/80 text-red-100"
+                : undoToast.kind === "restored"
+                  ? "bg-emerald-950/95 border-emerald-700/70 text-emerald-100"
+                  : "bg-zinc-900/95 border-zinc-700 text-zinc-100"
+            }`}
+          >
+            <div className="min-w-0 flex-1 truncate">{undoToast.message}</div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {undoToast.remainingCount > 0 && (
+                <button
+                  type="button"
+                  disabled={isUndoingTrash}
+                  onClick={handleUndoTrash}
+                  className="px-2.5 py-1 rounded-md text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  title="直前の削除を元に戻す (Ctrl+Z)"
+                >
+                  <Undo2 size={13} />
+                  <span>
+                    {isUndoingTrash
+                      ? "復元中..."
+                      : undoToast.kind === "restored"
+                        ? `さらに戻す (${undoToast.remainingCount})`
+                        : "元に戻す"}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={dismissUndoToast}
+                className="p-1 text-zinc-400 hover:text-white rounded-md transition-colors cursor-pointer"
+                title="閉じる"
+              >
+                <X size={15} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* コントロールバーの処理 */}
       {!selectedImage && (

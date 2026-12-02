@@ -18,6 +18,7 @@ import {
   EyeOff,
 } from "lucide-react";
 import { API_BASE_URL } from "../lib/config";
+import type { TrashHistoryEntry } from "../lib/trashHistory";
 
 interface ScanStatus {
   is_scanning: boolean;
@@ -56,6 +57,8 @@ interface DuplicateModalProps {
   onClose: () => void;
   onDataChanged?: () => void;
   confirmTrash?: boolean;
+  onTrashed?: (entry: TrashHistoryEntry) => void;
+  refreshTrigger?: number;
 }
 
 function formatFolderLabel(folder: string): string {
@@ -553,6 +556,8 @@ export default function DuplicateModal({
   onClose,
   onDataChanged,
   confirmTrash = true,
+  onTrashed,
+  refreshTrigger = 0,
 }: DuplicateModalProps) {
   const [groups, setGroups] = useState<DuplicateGroup[]>([]);
   const [cachedCount, setCachedCount] = useState(0);
@@ -679,6 +684,12 @@ export default function DuplicateModal({
     fetchDuplicateData(true);
   }, [isOpen, fetchDuplicateData]);
 
+  // Undo復元など外部からの再同期トリガー受信時に一覧を再取得
+  useEffect(() => {
+    if (!isOpen || refreshTrigger === 0) return;
+    fetchDuplicateData(false);
+  }, [isOpen, refreshTrigger, fetchDuplicateData]);
+
   // 無限スクロール（下端付近で20グループずつ追加表示）
   useEffect(() => {
     if (!isOpen || visibleCount >= groups.length) return;
@@ -790,6 +801,21 @@ export default function DuplicateModal({
       );
       setCachedCount((prev) => Math.max(0, prev - 1));
       setTotalCount((prev) => Math.max(0, prev - 1));
+
+      onTrashed?.({
+        ids: [targetImg.id],
+        label: "重複画像 1枚をゴミ箱へ移動しました",
+        source: "duplicate",
+        timestamp: Date.now(),
+        favoriteRollback: inheritedFav
+          ? {
+              restoreFavoriteIds: [targetImg.id],
+              unfavoriteIds: keepImages
+                .filter((img) => img.is_favorite !== 1)
+                .map((img) => img.id),
+            }
+          : undefined,
+      });
     } catch (err) {
       console.error("削除（引き継ぎ）エラー:", err);
       alert(
@@ -847,9 +873,27 @@ export default function DuplicateModal({
         throw new Error(errBody?.detail || `HTTP ${res.status}`);
       }
       const data = await res.json();
-      const trashedSet = new Set<number>(data.trashed_ids || []);
+      const trashedIds: number[] = data.trashed_ids || [];
+      const trashedSet = new Set<number>(trashedIds);
       if (trashedSet.size > 0) {
         hasChangedRef.current = true;
+
+        // お気に入り引き継ぎのロールバック情報を収集
+        const restoreFavoriteIds: number[] = [];
+        const unfavoriteIds: number[] = [];
+        for (const g of exactMatchGroups) {
+          const removedFavIds = g.images
+            .slice(1)
+            .filter((img) => trashedSet.has(img.id) && img.is_favorite === 1)
+            .map((img) => img.id);
+          if (removedFavIds.length > 0) {
+            restoreFavoriteIds.push(...removedFavIds);
+            if (g.images[0] && g.images[0].is_favorite !== 1) {
+              unfavoriteIds.push(g.images[0].id);
+            }
+          }
+        }
+
         // 一括削除されたIDを即座にstateへ反映
         setGroups((prev) =>
           prev
@@ -872,6 +916,17 @@ export default function DuplicateModal({
         );
         setCachedCount((prev) => Math.max(0, prev - trashedSet.size));
         setTotalCount((prev) => Math.max(0, prev - trashedSet.size));
+
+        onTrashed?.({
+          ids: trashedIds,
+          label: `重複画像 ${trashedIds.length}枚を一括でゴミ箱へ移動しました`,
+          source: "duplicate",
+          timestamp: Date.now(),
+          favoriteRollback:
+            restoreFavoriteIds.length > 0
+              ? { restoreFavoriteIds, unfavoriteIds }
+              : undefined,
+        });
       }
 
       if (data.failed && data.failed.length > 0) {
