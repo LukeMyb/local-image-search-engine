@@ -9,6 +9,11 @@ import {
   Tag,
   Folder,
   Sparkles,
+  Maximize2,
+  X,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
 } from "lucide-react";
 import { API_BASE_URL } from "../lib/config";
 
@@ -101,9 +106,13 @@ function DuplicatePreviewImage({ id, alt }: { id: number; alt: string }) {
 function DuplicateGroupCard({
   group,
   groupIndex,
+  onOpenPreview,
+  onOpenTags,
 }: {
   group: DuplicateGroup;
   groupIndex: number;
+  onOpenPreview: (group: DuplicateGroup, imageIndex: number) => void;
+  onOpenTags: (filename: string, tags: string[]) => void;
 }) {
   // グループ内での最大解像度・最大ファイルサイズを計算（優れている方をハイライトするため）
   const { maxPixels, minPixels, maxSize, minSize } = useMemo(() => {
@@ -144,7 +153,7 @@ function DuplicateGroupCard({
 
       {/* スマホでもPCでも横並び2列（grid-cols-2）で見比べられるカードグリッド */}
       <div className="p-2.5 md:p-4 grid grid-cols-2 gap-2.5 md:gap-4">
-        {group.images.map((img) => {
+        {group.images.map((img, imgIdx) => {
           const pixels = (img.width || 0) * (img.height || 0);
           const isHigherRes = pixels > 0 && pixels === maxPixels && maxPixels > minPixels;
           const isLargerSize =
@@ -157,14 +166,29 @@ function DuplicateGroupCard({
               key={img.id}
               className="flex flex-col bg-[#202023] border border-zinc-800 rounded-lg overflow-hidden"
             >
-              {/* プレビュー枠（軽量サムネイルで即座に表示、拡大確認はStep 3で元画像表示） */}
-              <div className="relative w-full aspect-square max-h-64 md:max-h-72 bg-zinc-950 flex items-center justify-center overflow-hidden">
-                <DuplicatePreviewImage id={img.id} alt={img.filename} />
+              {/* プレビュー枠（軽量サムネイルで即座に表示、タップまたは右上ボタンで元画像を拡大比較） */}
+              <div className="relative w-full aspect-square max-h-64 md:max-h-72 bg-zinc-950 flex items-center justify-center overflow-hidden group/preview">
+                <button
+                  type="button"
+                  onClick={() => onOpenPreview(group, imgIdx)}
+                  className="relative w-full h-full flex items-center justify-center cursor-pointer"
+                  title="タップして元画像を拡大表示・比較"
+                >
+                  <DuplicatePreviewImage id={img.id} alt={img.filename} />
+                </button>
                 {img.ext && (
-                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 text-[10px] font-bold font-mono rounded bg-black/75 text-zinc-200 border border-white/10 z-10">
+                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 text-[10px] font-bold font-mono rounded bg-black/75 text-zinc-200 border border-white/10 z-10 pointer-events-none">
                     {img.ext}
                   </span>
                 )}
+                <button
+                  type="button"
+                  onClick={() => onOpenPreview(group, imgIdx)}
+                  className="absolute top-1.5 right-1.5 p-1.5 rounded-md bg-black/70 hover:bg-black text-zinc-200 hover:text-white border border-white/10 transition-colors z-10 cursor-pointer"
+                  title="元画像を拡大表示"
+                >
+                  <Maximize2 size={14} />
+                </button>
               </div>
 
               {/* メタデータ比較欄 */}
@@ -232,21 +256,246 @@ function DuplicateGroupCard({
                     <span>{img.is_favorite ? "お気に入り" : "なし"}</span>
                   </span>
 
-                  <span
-                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] ${
+                  <button
+                    type="button"
+                    onClick={() => onOpenTags(img.filename, img.tags)}
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
                       img.tag_count > 0
-                        ? "bg-zinc-800 text-zinc-200 border border-zinc-700"
-                        : "text-zinc-500"
+                        ? "bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700"
+                        : "text-zinc-500 hover:text-zinc-400"
                     }`}
+                    title="タグ一覧を表示"
                   >
                     <Tag size={11} />
                     <span>{img.tag_count}タグ</span>
-                  </span>
+                  </button>
                 </div>
               </div>
             </div>
           );
         })}
+      </div>
+    </div>
+  );
+}
+
+function DuplicateLightbox({
+  images,
+  currentIndex,
+  onChangeIndex,
+  onClose,
+}: {
+  images: DuplicateImageItem[];
+  currentIndex: number;
+  onChangeIndex: (index: number) => void;
+  onClose: () => void;
+}) {
+  const [isLoaded, setIsLoaded] = useState(false);
+  const current = images[currentIndex];
+
+  useEffect(() => {
+    setIsLoaded(false);
+  }, [current?.id]);
+
+  // 左右キーでグループ内候補を切り替え
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        onChangeIndex((currentIndex - 1 + images.length) % images.length);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        onChangeIndex((currentIndex + 1) % images.length);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [currentIndex, images.length, onChangeIndex]);
+
+  if (!current) return null;
+
+  return (
+    <div className="fixed inset-0 z-[60] bg-black/95 flex flex-col">
+      {/* 上部ステータスバー */}
+      <div className="px-3 py-2.5 md:px-5 bg-zinc-900/90 border-b border-zinc-800 flex items-center justify-between gap-3 shrink-0">
+        <div className="min-w-0 flex flex-col gap-0.5">
+          <div className="flex items-center gap-2">
+            <span className="px-2 py-0.5 text-xs font-bold font-mono bg-blue-500/20 text-blue-300 border border-blue-500/30 rounded">
+              {currentIndex + 1} / {images.length}
+            </span>
+            <span className="text-xs md:text-sm font-mono text-zinc-100 truncate" title={current.filename}>
+              {current.filename}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 text-[11px] text-zinc-400 flex-wrap">
+            <span>{formatFolderLabel(current.folder)}</span>
+            <span className="text-zinc-600">|</span>
+            <span className="font-mono text-zinc-200">
+              {current.width}×{current.height}
+            </span>
+            {current.ext && (
+              <>
+                <span className="text-zinc-600">|</span>
+                <span className="font-mono">{current.ext}</span>
+              </>
+            )}
+            <span className="text-zinc-600">|</span>
+            <span className="font-mono">{formatFileSize(current.file_size)}</span>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={onClose}
+          className="p-2 text-zinc-400 hover:text-white hover:bg-zinc-800 rounded-full transition-colors shrink-0 cursor-pointer"
+          title="閉じる (Esc)"
+        >
+          <X size={20} />
+        </button>
+      </div>
+
+      {/* メイン画像表示領域 */}
+      <div
+        className="relative flex-1 flex items-center justify-center overflow-hidden p-2 md:p-6 select-none"
+        onClick={onClose}
+      >
+        {!isLoaded && (
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+            <Loader2 size={32} className="animate-spin text-zinc-400" />
+          </div>
+        )}
+
+        <img
+          src={`${API_BASE_URL}/image/${current.id}`}
+          alt={current.filename}
+          onClick={(e) => e.stopPropagation()}
+          onLoad={() => setIsLoaded(true)}
+          onError={() => setIsLoaded(true)}
+          className={`max-w-full max-h-full object-contain transition-opacity duration-150 ${
+            isLoaded ? "opacity-100" : "opacity-0"
+          }`}
+        />
+
+        {/* 左右切り替えボタン（A/B比較用：左右端の広い領域を当たり判定にする） */}
+        {images.length > 1 && (
+          <>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onChangeIndex((currentIndex - 1 + images.length) % images.length);
+              }}
+              className="group absolute inset-y-0 left-0 w-20 sm:w-24 md:w-32 flex items-center justify-start pl-2 md:pl-4 cursor-pointer focus:outline-none"
+              title="前の画像 (←)"
+              aria-label="前の画像"
+            >
+              <span className="p-3 md:p-3.5 rounded-full bg-black/65 group-hover:bg-zinc-800/90 text-zinc-200 group-hover:text-white border border-white/15 shadow-lg transition-all group-active:scale-95">
+                <ChevronLeft size={26} />
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onChangeIndex((currentIndex + 1) % images.length);
+              }}
+              className="group absolute inset-y-0 right-0 w-20 sm:w-24 md:w-32 flex items-center justify-end pr-2 md:pr-4 cursor-pointer focus:outline-none"
+              title="次の画像 (→)"
+              aria-label="次の画像"
+            >
+              <span className="p-3 md:p-3.5 rounded-full bg-black/65 group-hover:bg-zinc-800/90 text-zinc-200 group-hover:text-white border border-white/15 shadow-lg transition-all group-active:scale-95">
+                <ChevronRight size={26} />
+              </span>
+            </button>
+          </>
+        )}
+      </div>
+
+      {/* 下部切り替えバー（ワンタップ比較用） */}
+      {images.length > 1 && (
+        <div className="px-3 py-2.5 bg-zinc-900/90 border-t border-zinc-800 flex items-center justify-center gap-2 overflow-x-auto shrink-0">
+          {images.map((img, idx) => (
+            <button
+              key={img.id}
+              type="button"
+              onClick={() => onChangeIndex(idx)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-mono border transition-colors shrink-0 cursor-pointer flex items-center gap-2 ${
+                idx === currentIndex
+                  ? "bg-blue-600/30 border-blue-500 text-white font-semibold"
+                  : "bg-zinc-800/80 border-zinc-700 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+              }`}
+            >
+              <span>#{idx + 1}</span>
+              <span>
+                {img.width}×{img.height}
+              </span>
+              <span className="text-[11px] opacity-80">{formatFileSize(img.file_size)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DuplicateTagModal({
+  isOpen,
+  filename,
+  tags,
+  onClose,
+}: {
+  isOpen: boolean;
+  filename: string;
+  tags: string[];
+  onClose: () => void;
+}) {
+  if (!isOpen) return null;
+
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+      <div
+        className="absolute inset-0 bg-black/65 backdrop-blur-sm"
+        onClick={onClose}
+      />
+      <div className="relative bg-zinc-900 border border-zinc-800 rounded-2xl shadow-2xl w-full max-w-lg max-h-[80vh] flex flex-col overflow-hidden">
+        <div className="flex items-center justify-between gap-2 px-5 py-3.5 border-b border-zinc-800">
+          <div className="flex items-center gap-2 min-w-0">
+            <Tag size={16} className="text-blue-400 shrink-0" />
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-zinc-100">付与タグ一覧</h2>
+              <p className="text-[11px] text-zinc-400 font-mono truncate" title={filename}>
+                {filename}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 text-zinc-400 hover:text-white hover:bg-zinc-800 rounded-full transition-colors shrink-0 cursor-pointer"
+            title="閉じる"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="p-4 overflow-y-auto flex-1">
+          {tags.length === 0 ? (
+            <p className="text-xs text-zinc-500 text-center py-6">
+              タグは付与されていません
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-1.5">
+              {tags.map((tag, idx) => (
+                <span
+                  key={`${tag}-${idx}`}
+                  className="px-2.5 py-1 text-xs bg-zinc-800 text-zinc-200 border border-zinc-700 rounded-md font-mono"
+                >
+                  {tag}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -262,13 +511,26 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(20);
+  const [previewState, setPreviewState] = useState<{
+    images: DuplicateImageItem[];
+    index: number;
+  } | null>(null);
+  const [tagModalInfo, setTagModalInfo] = useState<{
+    isOpen: boolean;
+    filename: string;
+    tags: string[];
+  }>({
+    isOpen: false,
+    filename: "",
+    tags: [],
+  });
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollToTopBtnRef = useRef<HTMLButtonElement | null>(null);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const lastScrollTopRef = useRef(0);
 
-  // Escキーでモーダルを閉じる処理 & 背景スクロールロック
+  // Escキーでモーダルを閉じる処理（子モーダルが開いていればそちらを優先して閉じる） & 背景スクロールロック
   useEffect(() => {
     if (!isOpen) return;
 
@@ -277,7 +539,13 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        onClose();
+        if (tagModalInfo.isOpen) {
+          setTagModalInfo((prev) => ({ ...prev, isOpen: false }));
+        } else if (previewState) {
+          setPreviewState(null);
+        } else {
+          onClose();
+        }
       }
     };
 
@@ -286,7 +554,7 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
       document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, tagModalInfo.isOpen, previewState]);
 
   // モーダル内スクロール検知（一番上に戻るボタン制御：300pxより下かつ上スクロール時のみ表示）
   const handleContainerScroll = useCallback(() => {
@@ -534,6 +802,16 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
                 key={group.group_id}
                 group={group}
                 groupIndex={index}
+                onOpenPreview={(g, imgIdx) =>
+                  setPreviewState({ images: g.images, index: imgIdx })
+                }
+                onOpenTags={(filename, tags) =>
+                  setTagModalInfo({
+                    isOpen: true,
+                    filename,
+                    tags,
+                  })
+                }
               />
             ))}
             {visibleCount < groups.length && (
@@ -558,6 +836,26 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
       >
         <ArrowUp size={24} />
       </button>
+
+      {/* 元画像の拡大プレビュー & A/B比較モーダル */}
+      {previewState && (
+        <DuplicateLightbox
+          images={previewState.images}
+          currentIndex={previewState.index}
+          onChangeIndex={(nextIdx) =>
+            setPreviewState((prev) => (prev ? { ...prev, index: nextIdx } : null))
+          }
+          onClose={() => setPreviewState(null)}
+        />
+      )}
+
+      {/* 付与タグ一覧確認モーダル */}
+      <DuplicateTagModal
+        isOpen={tagModalInfo.isOpen}
+        filename={tagModalInfo.filename}
+        tags={tagModalInfo.tags}
+        onClose={() => setTagModalInfo((prev) => ({ ...prev, isOpen: false }))}
+      />
     </div>
   );
 }
