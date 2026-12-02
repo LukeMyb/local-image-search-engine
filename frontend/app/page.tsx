@@ -1156,6 +1156,7 @@ export default function Home() {
         isOpen={isDuplicatesOpen}
         onClose={() => setIsDuplicatesOpen(false)}
         onDataChanged={reloadGrid}
+        confirmTrash={confirmTrashInViewer}
       />
 
       {/* コントロールバーの処理 */}

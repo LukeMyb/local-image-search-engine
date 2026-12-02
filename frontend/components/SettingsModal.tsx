@@ -160,7 +160,7 @@ export default function SettingsModal({
                 ゴミ箱移動時の確認ダイアログ
               </span>
               <span className="text-xs text-zinc-400 leading-relaxed">
-                ビューアーで画像をゴミ箱へ移動する際、確認ポップアップを表示します。OFFにするとワンタップで即座に移動します。
+                ビューアーや重複確認画面で画像をゴミ箱へ移動する際、確認ポップアップを表示します。OFFにするとワンタップで即座に移動します（一括削除時は常に確認を表示します）。
               </span>
             </div>
 

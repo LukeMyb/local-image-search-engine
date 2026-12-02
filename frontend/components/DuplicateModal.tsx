@@ -55,6 +55,7 @@ interface DuplicateModalProps {
   isOpen: boolean;
   onClose: () => void;
   onDataChanged?: () => void;
+  confirmTrash?: boolean;
 }
 
 function formatFolderLabel(folder: string): string {
@@ -551,6 +552,7 @@ export default function DuplicateModal({
   isOpen,
   onClose,
   onDataChanged,
+  confirmTrash = true,
 }: DuplicateModalProps) {
   const [groups, setGroups] = useState<DuplicateGroup[]>([]);
   const [cachedCount, setCachedCount] = useState(0);
@@ -736,14 +738,16 @@ export default function DuplicateModal({
     const keepImages = group.images.filter((img) => img.id !== targetImg.id);
     if (keepImages.length === 0) return;
 
-    const inheritMessage = targetImg.is_favorite
-      ? "\n\n以下のデータが残す側の画像へ自動で引き継がれます：\n・お気に入り登録状態 (♥)"
-      : "";
+    if (confirmTrash) {
+      const inheritMessage = targetImg.is_favorite
+        ? "\n\n以下のデータが残す側の画像へ自動で引き継がれます：\n・お気に入り登録状態 (♥)"
+        : "";
 
-    const confirmed = window.confirm(
-      `[${formatFolderLabel(targetImg.folder)}] ${targetImg.filename}\n(${targetImg.width}×${targetImg.height} / ${formatFileSize(targetImg.file_size)})\nをゴミ箱へ移動しますか？${inheritMessage}`
-    );
-    if (!confirmed) return;
+      const confirmed = window.confirm(
+        `[${formatFolderLabel(targetImg.folder)}] ${targetImg.filename}\n(${targetImg.width}×${targetImg.height} / ${formatFileSize(targetImg.file_size)})\nをゴミ箱へ移動しますか？${inheritMessage}`
+      );
+      if (!confirmed) return;
+    }
 
     setResolvingId(targetImg.id);
     try {
