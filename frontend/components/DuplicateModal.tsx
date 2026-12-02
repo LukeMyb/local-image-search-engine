@@ -61,6 +61,43 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function DuplicatePreviewImage({ id, alt }: { id: number; alt: string }) {
+  const [src, setSrc] = useState(`${API_BASE_URL}/thumbnail/${id}`);
+  const [isLoaded, setIsLoaded] = useState(false);
+
+  useEffect(() => {
+    setSrc(`${API_BASE_URL}/thumbnail/${id}`);
+    setIsLoaded(false);
+  }, [id]);
+
+  return (
+    <>
+      {!isLoaded && (
+        <div className="absolute inset-0 bg-zinc-900 animate-pulse" />
+      )}
+      <img
+        src={src}
+        alt={alt}
+        loading="lazy"
+        decoding="async"
+        onLoad={() => setIsLoaded(true)}
+        onError={() => {
+          // サムネイル未生成時のみ元画像へフォールバック
+          const fallback = `${API_BASE_URL}/image/${id}`;
+          if (src !== fallback) {
+            setSrc(fallback);
+          } else {
+            setIsLoaded(true);
+          }
+        }}
+        className={`w-full h-full object-contain bg-black transition-opacity duration-200 ${
+          isLoaded ? "opacity-100" : "opacity-0"
+        }`}
+      />
+    </>
+  );
+}
+
 function DuplicateGroupCard({
   group,
   groupIndex,
@@ -120,16 +157,11 @@ function DuplicateGroupCard({
               key={img.id}
               className="flex flex-col bg-[#202023] border border-zinc-800 rounded-lg overflow-hidden"
             >
-              {/* プレビュー枠（クロップなしの全体表示で差分確認） */}
-              <div className="relative w-full aspect-2/3 max-h-64 md:max-h-80 bg-black flex items-center justify-center overflow-hidden">
-                <img
-                  src={`${API_BASE_URL}/image/${img.id}`}
-                  alt={img.filename}
-                  loading="lazy"
-                  className="w-full h-full object-contain bg-black"
-                />
+              {/* プレビュー枠（軽量サムネイルで即座に表示、拡大確認はStep 3で元画像表示） */}
+              <div className="relative w-full aspect-square max-h-64 md:max-h-72 bg-zinc-950 flex items-center justify-center overflow-hidden">
+                <DuplicatePreviewImage id={img.id} alt={img.filename} />
                 {img.ext && (
-                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 text-[10px] font-bold font-mono rounded bg-black/75 text-zinc-200 border border-white/10">
+                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 text-[10px] font-bold font-mono rounded bg-black/75 text-zinc-200 border border-white/10 z-10">
                     {img.ext}
                   </span>
                 )}
@@ -229,9 +261,11 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
   const [scanStatus, setScanStatus] = useState<ScanStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [visibleCount, setVisibleCount] = useState(20);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollToTopBtnRef = useRef<HTMLButtonElement | null>(null);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const lastScrollTopRef = useRef(0);
 
   // Escキーでモーダルを閉じる処理 & 背景スクロールロック
@@ -309,8 +343,28 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
   // モーダルオープン時・フォルダ変更時にデータ取得
   useEffect(() => {
     if (!isOpen) return;
+    setVisibleCount(20);
     fetchDuplicateData(true);
   }, [isOpen, fetchDuplicateData]);
+
+  // 無限スクロール（下端付近で20グループずつ追加表示）
+  useEffect(() => {
+    if (!isOpen || visibleCount >= groups.length) return;
+    const target = loadMoreRef.current;
+    const root = scrollContainerRef.current;
+    if (!target || !root) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setVisibleCount((prev) => Math.min(prev + 20, groups.length));
+        }
+      },
+      { root, rootMargin: "400px" }
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [isOpen, visibleCount, groups.length]);
 
   // バックグラウンドスキャン実行中は1.5秒おきに進捗をポーリング
   useEffect(() => {
@@ -475,13 +529,21 @@ export default function DuplicateModal({ isOpen, onClose }: DuplicateModalProps)
           </div>
         ) : (
           <div className="flex flex-col gap-4">
-            {groups.map((group, index) => (
+            {groups.slice(0, visibleCount).map((group, index) => (
               <DuplicateGroupCard
                 key={group.group_id}
                 group={group}
                 groupIndex={index}
               />
             ))}
+            {visibleCount < groups.length && (
+              <div
+                ref={loadMoreRef}
+                className="py-6 text-center text-xs text-zinc-500"
+              >
+                さらに読み込み中... ({visibleCount} / {groups.length} グループ)
+              </div>
+            )}
           </div>
         )}
       </div>

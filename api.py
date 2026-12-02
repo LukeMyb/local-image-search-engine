@@ -112,8 +112,11 @@ def get_thumbnail(image_id: int):
     if not os.path.exists(image_data['thumbnail_path']):
         raise HTTPException(status_code=404, detail="Thumbnail file not found on disk")
         
-    # 安全にサムネイル画像データをブラウザへ配達する
-    return FileResponse(image_data['thumbnail_path'])
+    # 安全にサムネイル画像データをブラウザへ配達する（ブラウザキャッシュを有効化して一覧表示を高速化）
+    return FileResponse(
+        image_data['thumbnail_path'],
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 @app.get("/search")
 def search(q: str = "", sort: str = "score", favorite_only: bool = False, trash_only: bool = False, seed: Optional[int] = None):
