@@ -138,10 +138,21 @@ def get_thumbnail(image_id: int):
     )
 
 @app.get("/search")
-def search(q: str = "", sort: str = "score", favorite_only: bool = False, trash_only: bool = False, seed: Optional[int] = None):
+def search(
+    q: str = "",
+    sort: str = "score",
+    order: str = "desc",
+    favorite_only: bool = False,
+    trash_only: bool = False,
+    seed: Optional[int] = None,
+):
     """
     検索クエリ(q)を受け取り、検索結果をJSONで返す
+    sort: "score" | "date" | "newest" | "view_count" | "last_viewed" | "random"
+    order: "desc" | "asc"
     """
+    sort_dir = "asc" if order.lower() == "asc" else "desc"
+
     if not q.strip():
         # クエリが空なら全件検索 (SQLでソート)
         search_manager.last_matched_tags_map = {}
@@ -150,8 +161,15 @@ def search(q: str = "", sort: str = "score", favorite_only: bool = False, trash_
         query_sql = f"SELECT * FROM images WHERE is_deleted = {deleted_flag}"
         if favorite_only:
             query_sql += " AND is_favorite = 1"
-            
-        query_sql += " ORDER BY file_mtime DESC"
+
+        sql_dir = "ASC" if sort_dir == "asc" else "DESC"
+        if sort == "view_count":
+            query_sql += f" ORDER BY COALESCE(view_count, 0) {sql_dir}, file_mtime DESC"
+        elif sort == "last_viewed":
+            query_sql += f" ORDER BY COALESCE(last_viewed_at, 0) {sql_dir}, file_mtime DESC"
+        else:
+            # クエリ空欄時は score / date / newest ともに file_mtime でソート
+            query_sql += f" ORDER BY file_mtime {sql_dir}"
             
         cursor.execute(query_sql)
         results = [dict(row) for row in cursor.fetchall()]
@@ -166,7 +184,7 @@ def search(q: str = "", sort: str = "score", favorite_only: bool = False, trash_
         except Exception as e:
             print(f"履歴の保存に失敗しました: {e}")
 
-        results = search_manager.search(q, sort_order=sort, trash_only=trash_only)
+        results = search_manager.search(q, sort_order=sort, sort_dir=sort_dir, trash_only=trash_only)
         search_manager.last_matched_tags_map = {
             img["id"]: img.get("matched_tags", [])
             for img in results

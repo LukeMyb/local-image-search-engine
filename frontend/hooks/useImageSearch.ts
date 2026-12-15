@@ -89,7 +89,8 @@ export function useImageSearch() {
     isFavoriteFilter: boolean = false,
     focusImageId?: number | null,
     isTrashFilter: boolean = false,
-    randomSeed?: number | null
+    randomSeed?: number | null,
+    sortDirection: "desc" | "asc" = "desc"
   ) => {
     // フォーム送信によるページリロードを阻止する
     if (e) e.preventDefault();
@@ -109,7 +110,7 @@ export function useImageSearch() {
     // クエリをlocalStorageに保存する
     localStorage.setItem("lastQuery", currentQuery);
 
-    let endpoint = `/search?q=${encodeURIComponent(currentQuery)}&sort=${sortOrder}${isFavoriteFilter ? '&favorite_only=true' : ''}${isTrashFilter ? '&trash_only=true' : ''}`;
+    let endpoint = `/search?q=${encodeURIComponent(currentQuery)}&sort=${sortOrder}&order=${sortDirection}${isFavoriteFilter ? '&favorite_only=true' : ''}${isTrashFilter ? '&trash_only=true' : ''}`;
     
     // ランダムソート時はシード値があれば付与し、キャッシュ回避用のタイムスタンプも付ける
     if (sortOrder === "random") {

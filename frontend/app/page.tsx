@@ -10,7 +10,7 @@ import BookmarkManager from "../components/BookmarkManager";
 import ImageGrid from "../components/ImageGrid";
 import ImageViewer from "../components/ImageViewer";
 import SearchBar from "../components/SearchBar";
-import ControlBar from "../components/ControlBar";
+import ControlBar, { type SortBy, type SortDirection } from "../components/ControlBar";
 import SettingsModal from "../components/SettingsModal";
 import DuplicateModal from "../components/DuplicateModal";
 
@@ -158,9 +158,10 @@ export default function Home() {
   // 現在保存されているすべての「クエリ（文字列）」のリストを保持する変数
   const [savedQueries, setSavedQueries] = useState<string[]>([]);
 
-  // 選択モードとソート順のステート
+  // 選択モードとソート順（項目・昇降）のステート
   const [isSelectionMode, setIsSelectionMode] = useState(false);
-  const [sortOrder, setSortOrder] = useState<"score" | "newest">("score");
+  const [sortBy, setSortBy] = useState<SortBy>("score");
+  const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
   // 直前のソートがランダム表示だったかどうかと、その乱数シード値を管理するステート
   const [isRandomSorted, setIsRandomSorted] = useState(false);
   const [randomSeed, setRandomSeed] = useState<number | null>(null);
@@ -218,21 +219,83 @@ export default function Home() {
     );
   };
 
-  // ソート順をローテーションで切り替える関数
-  const toggleSortOrder = () => {
-    // 直前のソートがランダムだった場合は、ボタンの表示は変えずに現在表示されているソート順をそのまま適用する
-    if (isRandomSorted) {
-      updateRandomSortState(false, null);
-      handleSearch(query, sortOrder, undefined, undefined, isFavoriteFilter, lastViewedIdRef.current, isTrashFilter);
+  // ソート項目をメニューから選択する関数
+  const handleSelectSortBy = (nextSortBy: SortBy) => {
+    // すでに同じ項目が適用中（かつランダムでない）なら何もしない
+    if (!isRandomSorted && nextSortBy === sortBy) {
       return;
     }
 
-    const nextSort: "score" | "newest" = sortOrder === "score" ? "newest" : "score";
-    
-    setSortOrder(nextSort);
-    localStorage.setItem("sortOrder", nextSort); // 切り替えた瞬間にlocalStorageに保存する
+    // ランダム表示中に同じ項目を選び直した場合は、現在の昇降方向のままランダムを解除して復元
+    if (isRandomSorted && nextSortBy === sortBy) {
+      updateRandomSortState(false, null);
+      handleSearch(
+        query,
+        sortBy,
+        undefined,
+        undefined,
+        isFavoriteFilter,
+        lastViewedIdRef.current,
+        isTrashFilter,
+        null,
+        sortDirection
+      );
+      return;
+    }
+
+    // 別の項目に切り替えた場合は、その項目のデフォルト方向（desc）で適用する
+    const nextDirection: SortDirection = "desc";
+    updateRandomSortState(false, null);
+    setSortBy(nextSortBy);
+    setSortDirection(nextDirection);
+    localStorage.setItem("sortOrder", nextSortBy);
+    localStorage.setItem("sortDirection", nextDirection);
+    handleSearch(
+      query,
+      nextSortBy,
+      undefined,
+      undefined,
+      isFavoriteFilter,
+      lastViewedIdRef.current,
+      isTrashFilter,
+      null,
+      nextDirection
+    );
+  };
+
+  // ソートの昇順・降順を反転する関数（ランダム表示中は現在の設定でランダムを解除）
+  const handleToggleSortDirection = () => {
+    if (isRandomSorted) {
+      updateRandomSortState(false, null);
+      handleSearch(
+        query,
+        sortBy,
+        undefined,
+        undefined,
+        isFavoriteFilter,
+        lastViewedIdRef.current,
+        isTrashFilter,
+        null,
+        sortDirection
+      );
+      return;
+    }
+
+    const nextDirection: SortDirection = sortDirection === "desc" ? "asc" : "desc";
+    setSortDirection(nextDirection);
+    localStorage.setItem("sortDirection", nextDirection);
     // 最後にビューアーで開いた画像を中心に保持したまま再検索を実行
-    handleSearch(query, nextSort, undefined, undefined, isFavoriteFilter, lastViewedIdRef.current, isTrashFilter);
+    handleSearch(
+      query,
+      sortBy,
+      undefined,
+      undefined,
+      isFavoriteFilter,
+      lastViewedIdRef.current,
+      isTrashFilter,
+      null,
+      nextDirection
+    );
   };
 
   // お気に入りフィルターのトグル処理
@@ -240,7 +303,7 @@ export default function Home() {
     const nextState = !isFavoriteFilter;
     setIsFavoriteFilter(nextState);
     localStorage.setItem("isFavoriteFilter", String(nextState)); // 切り替えた瞬間にlocalStorageに保存する
-    const activeSort = isRandomSorted ? "random" : sortOrder;
+    const activeSort = isRandomSorted ? "random" : sortBy;
     handleSearch(
       query,
       activeSort,
@@ -249,7 +312,8 @@ export default function Home() {
       nextState,
       null,
       isTrashFilter,
-      isRandomSorted ? randomSeed : null
+      isRandomSorted ? randomSeed : null,
+      sortDirection
     );
   };
 
@@ -258,7 +322,7 @@ export default function Home() {
     const nextState = !isTrashFilter;
     setIsTrashFilter(nextState);
     setIsSelectionMode(false);
-    const activeSort = isRandomSorted ? "random" : sortOrder;
+    const activeSort = isRandomSorted ? "random" : sortBy;
     handleSearch(
       query,
       activeSort,
@@ -267,14 +331,10 @@ export default function Home() {
       isFavoriteFilter,
       null,
       nextState,
-      isRandomSorted ? randomSeed : null
+      isRandomSorted ? randomSeed : null,
+      sortDirection
     );
   };
-
-
-
-  // 表示するソート文字列の決定
-  const sortText = sortOrder === "score" ? "スコア順" : "新着順";
 
   // 選択された画像のIDリストを管理するState
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
@@ -512,12 +572,12 @@ export default function Home() {
   const executeRandomSearch = () => {
     const newSeed = Math.floor(Math.random() * 2147483647) + 1;
     updateRandomSortState(true, newSeed);
-    handleSearch(query, "random", undefined, undefined, isFavoriteFilter, null, isTrashFilter, newSeed);
+    handleSearch(query, "random", undefined, undefined, isFavoriteFilter, null, isTrashFilter, newSeed, sortDirection);
   };
 
   // 現在の検索条件・ソート順（ランダム時はシード値も）を維持したままグリッドを再読み込みする
   const reloadGrid = useCallback(() => {
-    const activeSort = isRandomSorted ? "random" : sortOrder;
+    const activeSort = isRandomSorted ? "random" : sortBy;
     handleSearch(
       query,
       activeSort,
@@ -526,9 +586,10 @@ export default function Home() {
       isFavoriteFilter,
       null,
       isTrashFilter,
-      isRandomSorted ? randomSeed : null
+      isRandomSorted ? randomSeed : null,
+      sortDirection
     );
-  }, [query, sortOrder, isRandomSorted, randomSeed, isFavoriteFilter, isTrashFilter, handleSearch]);
+  }, [query, sortBy, sortDirection, isRandomSorted, randomSeed, isFavoriteFilter, isTrashFilter, handleSearch]);
 
   // 直前のゴミ箱移動を1操作分元に戻す（Undo）処理
   const handleUndoTrash = useCallback(async () => {
@@ -753,6 +814,10 @@ export default function Home() {
           }
           setQuery(data.query);
           setSelectedImage(null);
+          setSortBy("score");
+          setSortDirection("desc");
+          localStorage.setItem("sortOrder", "score");
+          localStorage.setItem("sortDirection", "desc");
           updateRandomSortState(false, null);
           handleSearch(
             data.query,
@@ -761,7 +826,9 @@ export default function Home() {
             undefined,
             isFavoriteFilter,
             null,
-            isTrashFilter
+            isTrashFilter,
+            null,
+            "desc"
           );
           return;
         }
@@ -869,8 +936,12 @@ export default function Home() {
     if (newQuery) {
       setQuery(newQuery);
       setSelectedImage(null); // ビューアーを閉じる
+      setSortBy("score");
+      setSortDirection("desc");
+      localStorage.setItem("sortOrder", "score");
+      localStorage.setItem("sortDirection", "desc");
       updateRandomSortState(false, null);
-      handleSearch(newQuery, "score", undefined, undefined, isFavoriteFilter, null, isTrashFilter);
+      handleSearch(newQuery, "score", undefined, undefined, isFavoriteFilter, null, isTrashFilter, null, "desc");
     }
   }, [handleSearch, isFavoriteFilter, isTrashFilter, updateRandomSortState, useNeighborsForSimilar]);
 
@@ -885,8 +956,10 @@ export default function Home() {
     document.body.style.overscrollBehavior = "";
 
     setQuery("");
-    setSortOrder("newest");
-    localStorage.setItem("sortOrder", "newest");
+    setSortBy("date");
+    setSortDirection("desc");
+    localStorage.setItem("sortOrder", "date");
+    localStorage.setItem("sortDirection", "desc");
     updateRandomSortState(false, null);
     lastViewedIdRef.current = image.id;
     setSelectedImage(null); // ビューアーを閉じる
@@ -899,7 +972,7 @@ export default function Home() {
       localStorage.setItem("isFavoriteFilter", "false");
     }
 
-    handleSearch("", "newest", undefined, undefined, nextFavoriteFilter, image.id, isTrashFilter);
+    handleSearch("", "date", undefined, undefined, nextFavoriteFilter, image.id, isTrashFilter, null, "desc");
   }, [handleSearch, isFavoriteFilter, isTrashFilter, updateRandomSortState]);
 
   // システム制御（ズーム禁止・スクロールロック）を有効化
@@ -943,10 +1016,21 @@ export default function Home() {
     fetchServerMode();
     fetchAppSettings();
 
-    // localStorageから前回のソート順を読み込む（無い場合や無効な値の場合は "score" にする）
+    // localStorageから前回のソート項目と昇降方向を読み込む（旧 "newest" は "date" に自動移行）
     const rawSavedSort = localStorage.getItem("sortOrder");
-    const savedSort: "score" | "newest" = rawSavedSort === "newest" ? "newest" : "score";
-    setSortOrder(savedSort);
+    const savedSort: SortBy =
+      rawSavedSort === "newest" || rawSavedSort === "date"
+        ? "date"
+        : rawSavedSort === "view_count"
+        ? "view_count"
+        : rawSavedSort === "last_viewed"
+        ? "last_viewed"
+        : "score";
+    setSortBy(savedSort);
+
+    const rawSavedDirection = localStorage.getItem("sortDirection");
+    const savedDirection: SortDirection = rawSavedDirection === "asc" ? "asc" : "desc";
+    setSortDirection(savedDirection);
 
     // localStorageから前回のランダムソート状態とシード値を読み込む
     const savedRandomSorted = localStorage.getItem("isRandomSorted") === "true";
@@ -1030,7 +1114,8 @@ export default function Home() {
         savedFavoriteFilter,
         null,
         false,
-        effectiveRandom ? savedSeed : null
+        effectiveRandom ? savedSeed : null,
+        savedDirection
       );
     };
 
@@ -1162,7 +1247,7 @@ export default function Home() {
           setQuery={setQuery}
           onSearch={(e) => {
             updateRandomSortState(false, null);
-            handleSearch(query, sortOrder, e, undefined, isFavoriteFilter, null, isTrashFilter);
+            handleSearch(query, sortBy, e, undefined, isFavoriteFilter, null, isTrashFilter, null, sortDirection);
           }}
           setIsDrawerOpen={setIsDrawerOpen}
           openBookmarkDialog={openBookmarkDialog}
@@ -1269,7 +1354,7 @@ export default function Home() {
         setQuery={setQuery}
         handleSearch={(e, oq) => {
           updateRandomSortState(false, null);
-          return handleSearch(query, sortOrder, e, oq, isFavoriteFilter, null, isTrashFilter);
+          return handleSearch(query, sortBy, e, oq, isFavoriteFilter, null, isTrashFilter, null, sortDirection);
         }}
         allBookmarks={allBookmarks}
         savedQueries={savedQueries}
@@ -1397,8 +1482,11 @@ export default function Home() {
         <ControlBar
           isSelectionMode={isSelectionMode}
           setIsSelectionMode={setIsSelectionMode}
-          sortText={sortText}
-          toggleSortOrder={toggleSortOrder}
+          sortBy={sortBy}
+          sortDirection={sortDirection}
+          isRandomSorted={isRandomSorted}
+          onSelectSortBy={handleSelectSortBy}
+          onToggleSortDirection={handleToggleSortDirection}
           selectedIds={selectedIds}
           setSelectedIds={setSelectedIds}
           setStatusMessage={setStatusMessage}

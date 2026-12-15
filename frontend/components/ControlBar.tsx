@@ -1,13 +1,67 @@
-import { useState } from "react";
-import { CheckSquare, SortDesc, X, MoreHorizontal, Tag, Shuffle, Trash2, RotateCcw } from "lucide-react";
+import { useState, useRef, useEffect } from "react";
+import {
+  CheckSquare,
+  X,
+  MoreHorizontal,
+  Tag,
+  Shuffle,
+  Trash2,
+  RotateCcw,
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
+  ChevronUp,
+  Check,
+  Sparkles,
+  Calendar,
+  Eye,
+  History,
+} from "lucide-react";
 import { API_BASE_URL } from "../lib/config";
+
+export type SortBy = "score" | "date" | "view_count" | "last_viewed";
+export type SortDirection = "desc" | "asc";
+
+const SORT_OPTIONS: {
+  value: SortBy;
+  label: string;
+  orderLabel: Record<SortDirection, string>;
+  Icon: typeof Sparkles;
+}[] = [
+  {
+    value: "score",
+    label: "スコア",
+    orderLabel: { desc: "高い順", asc: "低い順" },
+    Icon: Sparkles,
+  },
+  {
+    value: "date",
+    label: "保存日",
+    orderLabel: { desc: "新しい順", asc: "古い順" },
+    Icon: Calendar,
+  },
+  {
+    value: "view_count",
+    label: "閲覧回数",
+    orderLabel: { desc: "多い順", asc: "少ない順" },
+    Icon: Eye,
+  },
+  {
+    value: "last_viewed",
+    label: "最終閲覧",
+    orderLabel: { desc: "最近見た順", asc: "見ていない順" },
+    Icon: History,
+  },
+];
 
 // 親（page.tsx）から受け取るプロパティの型定義
 interface ControlBarProps {
   isSelectionMode: boolean;
   setIsSelectionMode: (mode: boolean) => void;
-  sortText: string;
-  toggleSortOrder: () => void;
+  sortBy: SortBy;
+  sortDirection: SortDirection;
+  isRandomSorted: boolean;
+  onSelectSortBy: (sortBy: SortBy) => void;
+  onToggleSortDirection: () => void;
   selectedIds: number[];
   setSelectedIds: (ids: number[]) => void;
   setStatusMessage: (msg: string) => void;
@@ -22,8 +76,11 @@ interface ControlBarProps {
 export default function ControlBar({
   isSelectionMode,
   setIsSelectionMode,
-  sortText,
-  toggleSortOrder,
+  sortBy,
+  sortDirection,
+  isRandomSorted,
+  onSelectSortBy,
+  onToggleSortDirection,
   selectedIds,
   setSelectedIds,
   setStatusMessage,
@@ -36,6 +93,62 @@ export default function ControlBar({
 }: ControlBarProps) {
   // アクションメニューの開閉状態を管理するState
   const [isActionMenuOpen, setIsActionMenuOpen] = useState(false);
+  // ソート項目ポップアップメニューの開閉状態を管理するState
+  const [isSortMenuOpen, setIsSortMenuOpen] = useState(false);
+  const barRef = useRef<HTMLDivElement>(null);
+
+  const currentOption =
+    SORT_OPTIONS.find((opt) => opt.value === sortBy) || SORT_OPTIONS[0];
+  const currentDirectionLabel =
+    currentOption.orderLabel[sortDirection] || currentOption.orderLabel.desc;
+
+  // メニュー外クリック・Escキーでソートメニューを閉じる
+  useEffect(() => {
+    if (!isSortMenuOpen) return;
+
+    const handleClickOutside = (event: MouseEvent | TouchEvent) => {
+      if (barRef.current && !barRef.current.contains(event.target as Node)) {
+        setIsSortMenuOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setIsSortMenuOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("touchstart", handleClickOutside);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("touchstart", handleClickOutside);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isSortMenuOpen]);
+
+  // 選択モードに入ったらソートメニューを閉じる
+  useEffect(() => {
+    if (isSelectionMode) {
+      setIsSortMenuOpen(false);
+    }
+  }, [isSelectionMode]);
+
+  const handleSortOptionClick = (value: SortBy) => {
+    setIsSortMenuOpen(false);
+    onSelectSortBy(value);
+  };
+
+  const handleDirectionClick = () => {
+    setIsSortMenuOpen(false);
+    onToggleSortDirection();
+  };
+
+  const handleRandomClick = () => {
+    setIsSortMenuOpen(false);
+    executeRandomSearch();
+  };
 
   // ダイアログの開閉と入力内容を管理するState
   const [isStyleDialogOpen, setIsStyleDialogOpen] = useState(false);
@@ -81,15 +194,72 @@ export default function ControlBar({
 
   return (
     <>
-      <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-30">
+      <div
+        ref={barRef}
+        className="fixed bottom-6 left-1/2 -translate-x-1/2 z-30 w-max max-w-[95vw]"
+      >
+        {/* 上向きソート項目ポップアップメニュー（overflow-x-autoの外に配置してクリップを防ぐ） */}
+        {!isSelectionMode && isSortMenuOpen && (
+          <div
+            role="menu"
+            aria-label="並び替え基準"
+            className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2.5 w-60 max-w-[90vw] bg-zinc-900/95 backdrop-blur-md border border-zinc-700/80 rounded-2xl shadow-2xl py-1.5 z-50 overflow-hidden"
+          >
+            {SORT_OPTIONS.map((option) => {
+              const IconComponent = option.Icon;
+              const isSelected = option.value === currentOption.value;
+              const isActive = isSelected && !isRandomSorted;
+              const subLabel = isSelected
+                ? option.orderLabel[sortDirection]
+                : option.orderLabel.desc;
+
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={isActive}
+                  onClick={() => handleSortOptionClick(option.value)}
+                  className={`w-full px-3.5 py-2.5 text-sm transition-colors flex items-center justify-between gap-2 text-left cursor-pointer ${
+                    isActive
+                      ? "bg-zinc-800/90 text-white font-medium"
+                      : "text-zinc-300 hover:text-white hover:bg-zinc-800/60"
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <IconComponent
+                      size={16}
+                      className={isActive ? "text-blue-400 shrink-0" : "text-zinc-400 shrink-0"}
+                    />
+                    <span className="truncate">{option.label}</span>
+                  </span>
+
+                  <span className="flex items-center gap-1.5 shrink-0">
+                    <span className={`text-xs ${isActive ? "text-zinc-300" : "text-zinc-500"}`}>
+                      {subLabel}
+                    </span>
+                    <span className="w-4 flex items-center justify-center">
+                      {isActive && <Check size={15} className="text-blue-400" />}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* 選択モードのON/OFFで中身を切り替える */}
         {!isSelectionMode ? (
-          <div className="bg-zinc-800/90 backdrop-blur-md border border-zinc-700 shadow-2xl rounded-full px-1.5 py-1.5 flex flex-row items-center gap-1 overflow-x-auto max-w-[95vw] scrollbar-hide">
+          <div className="bg-zinc-800/90 backdrop-blur-md border border-zinc-700 shadow-2xl rounded-full px-1.5 py-1.5 flex flex-row items-center gap-0.5 sm:gap-1 overflow-x-auto scrollbar-hide">
             
             {/* 選択モードボタン */}
             <button
-              onClick={() => setIsSelectionMode(true)}
-              className="flex flex-row items-center gap-1.5 px-3 py-1.5 rounded-full hover:bg-zinc-700 transition-colors text-zinc-300"
+              type="button"
+              onClick={() => {
+                setIsSortMenuOpen(false);
+                setIsSelectionMode(true);
+              }}
+              className="flex flex-row items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full hover:bg-zinc-700 transition-colors text-zinc-300 shrink-0 cursor-pointer"
             >
               <CheckSquare size={16} />
               <span className="text-sm font-medium whitespace-nowrap">選択</span>
@@ -97,21 +267,65 @@ export default function ControlBar({
             
             <div className="w-px h-5 bg-zinc-700 mx-0.5 shrink-0"></div>
 
-            {/* ソート順変更ボタン */}
-            <button
-              onClick={toggleSortOrder}
-              className="flex flex-row items-center gap-1.5 px-3 py-1.5 rounded-full hover:bg-zinc-700 transition-colors text-zinc-300"
+            {/* スプリット型ソートボタン（左: 昇降反転1タップ / 右: 項目選択メニュー） */}
+            <div
+              className={`flex flex-row items-center rounded-full transition-colors shrink-0 ${
+                !isRandomSorted
+                  ? "bg-zinc-700/80 text-white"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
             >
-              <SortDesc size={16} />
-              <span className="text-sm font-medium whitespace-nowrap">{sortText}</span>
-            </button>
+              <button
+                type="button"
+                onClick={handleDirectionClick}
+                className="flex items-center justify-center pl-2.5 pr-1.5 sm:pl-3 sm:pr-2 py-1.5 rounded-l-full hover:bg-zinc-600/70 transition-colors cursor-pointer"
+                title={
+                  isRandomSorted
+                    ? `ランダム表示を解除して「${currentOption.label}（${currentDirectionLabel}）」に戻す`
+                    : `並び順を反転（現在: ${currentOption.label}・${currentDirectionLabel}）`
+                }
+                aria-label="並び順を反転"
+              >
+                {sortDirection === "desc" ? (
+                  <ArrowDownWideNarrow size={16} />
+                ) : (
+                  <ArrowUpNarrowWide size={16} />
+                )}
+              </button>
+
+              <div className="w-px h-4 bg-zinc-600/70 shrink-0" />
+
+              <button
+                type="button"
+                onClick={() => setIsSortMenuOpen((prev) => !prev)}
+                aria-expanded={isSortMenuOpen}
+                aria-haspopup="menu"
+                className="flex flex-row items-center gap-1 pl-1.5 pr-2 sm:pl-2 sm:pr-3 py-1.5 rounded-r-full hover:bg-zinc-600/70 transition-colors cursor-pointer"
+                title={`並び替え項目を変更（現在: ${currentOption.label}・${currentDirectionLabel}）`}
+              >
+                <span className="text-sm font-medium whitespace-nowrap">
+                  {currentOption.label}
+                </span>
+                <ChevronUp
+                  size={14}
+                  className={`transition-transform duration-200 shrink-0 ${
+                    isSortMenuOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+            </div>
 
             <div className="w-px h-5 bg-zinc-700 mx-0.5 shrink-0"></div>
 
             {/* ランダム表示ボタン */}
             <button
-              onClick={executeRandomSearch}
-              className="flex flex-row items-center gap-1.5 px-3 py-1.5 rounded-full hover:bg-zinc-700 transition-colors text-zinc-300"
+              type="button"
+              onClick={handleRandomClick}
+              className={`flex flex-row items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full transition-colors shrink-0 cursor-pointer ${
+                isRandomSorted
+                  ? "bg-zinc-700/80 text-white"
+                  : "text-zinc-300 hover:bg-zinc-700"
+              }`}
               title="グリッドをランダムに並び替える"
             >
               <Shuffle size={16} />

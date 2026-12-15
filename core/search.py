@@ -141,26 +141,57 @@ class SearchManager:
         }
 
 
-    def search(self, user_query, sort_order="score", trash_only=False):
+    def search(self, user_query, sort_order="score", sort_dir="desc", trash_only=False):
         self.heavy_engine.touch()
         style_match = re.search(r"style:([^\s|]+)", user_query)
         style_name = None
         style_scores_map = {}
         style_results = []
         deleted_flag = 1 if trash_only else 0
+        is_desc = sort_dir != "asc"
 
         # ソートの共通処理用の内部関数
         def sort_by_order(res_list):
-            if sort_order == "newest":
-                res_list.sort(
-                    key=lambda x: (x["file_mtime"], x.get("match_score", 0)),
-                    reverse=True,
-                )
+            if sort_order in ("newest", "date"):
+                if is_desc:
+                    res_list.sort(
+                        key=lambda x: (x.get("file_mtime") or 0.0, x.get("match_score", 0.0)),
+                        reverse=True,
+                    )
+                else:
+                    res_list.sort(
+                        key=lambda x: (x.get("file_mtime") or 0.0, -x.get("match_score", 0.0)),
+                    )
+            elif sort_order == "view_count":
+                if is_desc:
+                    res_list.sort(
+                        key=lambda x: (int(x.get("view_count") or 0), x.get("file_mtime") or 0.0),
+                        reverse=True,
+                    )
+                else:
+                    res_list.sort(
+                        key=lambda x: (int(x.get("view_count") or 0), -(x.get("file_mtime") or 0.0)),
+                    )
+            elif sort_order == "last_viewed":
+                if is_desc:
+                    res_list.sort(
+                        key=lambda x: (float(x.get("last_viewed_at") or 0.0), x.get("file_mtime") or 0.0),
+                        reverse=True,
+                    )
+                else:
+                    res_list.sort(
+                        key=lambda x: (float(x.get("last_viewed_at") or 0.0), -(x.get("file_mtime") or 0.0)),
+                    )
             else:  # "score"
-                res_list.sort(
-                    key=lambda x: (x.get("match_score", 0), x["file_mtime"]),
-                    reverse=True,
-                )
+                if is_desc:
+                    res_list.sort(
+                        key=lambda x: (x.get("match_score", 0.0), x.get("file_mtime") or 0.0),
+                        reverse=True,
+                    )
+                else:
+                    res_list.sort(
+                        key=lambda x: (x.get("match_score", 0.0), -(x.get("file_mtime") or 0.0)),
+                    )
             return res_list
 
         # 絵柄検索の実行
