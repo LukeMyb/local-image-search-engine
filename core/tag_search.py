@@ -743,7 +743,7 @@ class TagSearch:
 
         deleted_flag = 1 if trash_only else 0
         full_sql = """
-            SELECT i.id, i.file_path, i.tags_combined, i.tag_scores, i.file_mtime, i.thumbnail_path, i.is_favorite, i.is_deleted
+            SELECT i.id, i.file_path, i.tags_combined, i.tag_scores, i.file_mtime, i.thumbnail_path, i.is_favorite, i.is_deleted, i.view_count, i.last_viewed_at
             FROM images i
             INNER JOIN images_fts f ON i.id = f.id
             WHERE images_fts MATCH ? AND i.is_deleted = ?

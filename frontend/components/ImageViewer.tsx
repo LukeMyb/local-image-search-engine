@@ -1,6 +1,9 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from "react";
-import { X, Heart, ChevronLeft, ChevronRight, Search, Trash2, RotateCcw, CornerUpRight, Check } from "lucide-react";
+import { X, Heart, ChevronLeft, ChevronRight, Search, Trash2, RotateCcw, CornerUpRight, Check, Eye, Clock } from "lucide-react";
 import { API_BASE_URL } from "../lib/config";
+
+// 素通りスワイプを除外するため、ビューアーで一定時間以上表示した場合のみ閲覧回数をカウントする
+const VIEW_COUNT_DELAY_MS = 1500;
 
 type TagSortMode = "category" | "abc" | "rarity" | "score";
 
@@ -59,6 +62,8 @@ interface SearchResult {
   id: number;
   is_favorite?: number;
   file_mtime?: number;
+  view_count?: number;
+  last_viewed_at?: number | null;
   // 詳細パネルに表示するためのデータ
   file_path?: string;
   tags_combined?: string;
@@ -83,6 +88,7 @@ interface ImageViewerProps {
 
   onClose: () => void;
   onToggleFavorite: (id: number, e: React.MouseEvent) => void;
+  onRecordView?: (id: number) => void;
   onSearchSimilar?: (image: SearchResult) => void;
   onJumpToImage?: (image: SearchResult) => void;
   isTrashMode?: boolean;
@@ -103,6 +109,7 @@ export default function ImageViewer({
   selectedImage,
   onClose,
   onToggleFavorite,
+  onRecordView,
   onSearchSimilar,
   onJumpToImage,
   isTrashMode = false,
@@ -232,6 +239,11 @@ export default function ImageViewer({
 
   // ゴミ箱移動の確認ダイアログの開閉状態を管理するState
   const [isTrashDialogOpen, setIsTrashDialogOpen] = useState(false);
+
+  // 閲覧回数カウント用のタイマーと状態Ref
+  const viewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const countedViewIdRef = useRef<number | null>(null);
+  const isClosingRef = useRef(false);
 
   // 展開アニメーションの状態と、起点（座標）を管理するState
   const [entranceState, setEntranceState] = useState<'init' | 'animating' | 'done' | 'closing'>('init');
@@ -442,6 +454,64 @@ export default function ImageViewer({
     setIsMouseDragging(false);
   }, [selectedImage.id, stopZoomAnimation, updateZoomState]);
 
+  // ビューアーで一定時間（1.5秒）表示されたら閲覧回数を +1 記録する（ゴミ箱表示中はカウントしない）
+  useEffect(() => {
+    countedViewIdRef.current = null;
+    if (viewTimerRef.current) {
+      clearTimeout(viewTimerRef.current);
+      viewTimerRef.current = null;
+    }
+
+    if (isTrashMode || !onRecordView) return;
+
+    const targetId = selectedImage.id;
+
+    const scheduleViewCount = () => {
+      if (
+        isClosingRef.current ||
+        countedViewIdRef.current === targetId ||
+        document.visibilityState !== "visible"
+      ) {
+        return;
+      }
+      if (viewTimerRef.current) {
+        clearTimeout(viewTimerRef.current);
+      }
+      viewTimerRef.current = setTimeout(() => {
+        viewTimerRef.current = null;
+        if (
+          isClosingRef.current ||
+          countedViewIdRef.current === targetId ||
+          document.visibilityState !== "visible"
+        ) {
+          return;
+        }
+        countedViewIdRef.current = targetId;
+        onRecordView(targetId);
+      }, VIEW_COUNT_DELAY_MS);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        scheduleViewCount();
+      } else if (viewTimerRef.current) {
+        clearTimeout(viewTimerRef.current);
+        viewTimerRef.current = null;
+      }
+    };
+
+    scheduleViewCount();
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      if (viewTimerRef.current) {
+        clearTimeout(viewTimerRef.current);
+        viewTimerRef.current = null;
+      }
+    };
+  }, [selectedImage.id, isTrashMode, onRecordView]);
+
   // PCでのホイールによるズーム倍率変更（passive: false でブラウザ標準スクロール等を抑止）
   useEffect(() => {
     const el = viewerContainerRef.current;
@@ -494,6 +564,13 @@ export default function ImageViewer({
   // 閉じるボタンや縦スワイプ時に呼ばれる、アニメーション付きの閉じる関数
   const handleClose = useCallback(() => {
     if (entranceState === 'closing') return;
+
+    // 閉じるアニメーション中に閲覧カウントタイマーが発火しないよう即座に停止する
+    isClosingRef.current = true;
+    if (viewTimerRef.current) {
+      clearTimeout(viewTimerRef.current);
+      viewTimerRef.current = null;
+    }
 
     // ズーム状態をリセットして縮小アニメーションが自然に行われるようにする
     stopZoomAnimation();
@@ -1027,6 +1104,22 @@ export default function ImageViewer({
 
   const savedDateText = formatSavedDate(selectedImage.file_mtime);
 
+  // UNIXタイムスタンプ（秒）から YYYY.MM.DD HH:MM 形式の最終閲覧日時文字列を生成する関数
+  const formatLastViewedAt = (timestamp?: number | null) => {
+    if (!timestamp) return null;
+    const date = new Date(timestamp * 1000);
+    if (isNaN(date.getTime())) return null;
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    const hours = String(date.getHours()).padStart(2, "0");
+    const minutes = String(date.getMinutes()).padStart(2, "0");
+    return `${year}.${month}.${day} ${hours}:${minutes}`;
+  };
+
+  const viewCount = selectedImage.view_count ?? 0;
+  const lastViewedText = formatLastViewedAt(selectedImage.last_viewed_at);
+
   // 現在の検索でヒットしたタグ名のマップ（正規化済みスペース区切り小文字 -> "required" | "optional"）
   const matchedTagsMap = useMemo(() => {
     const map = new Map<string, "required" | "optional">();
@@ -1390,9 +1483,23 @@ export default function ImageViewer({
           </h3>
           
           {/* ファイルパス */}
-          <p className="text-xs text-zinc-400 break-all mb-2">
+          <p className="text-xs text-zinc-400 break-all">
             {selectedImage.file_path || "パス情報なし"}
           </p>
+
+          {/* 閲覧回数・最終閲覧日時 */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-400 mt-0.5 mb-1">
+            <span className="inline-flex items-center gap-1.5">
+              <Eye size={13} className="text-zinc-500 shrink-0" />
+              <span>閲覧回数: <span className="text-zinc-200 font-medium">{viewCount}回</span></span>
+            </span>
+            {lastViewedText && (
+              <span className="inline-flex items-center gap-1.5">
+                <Clock size={13} className="text-zinc-500 shrink-0" />
+                <span>最終閲覧: <span className="text-zinc-300">{lastViewedText}</span></span>
+              </span>
+            )}
+          </div>
           
           <hr className="border-zinc-700/50 my-2" />
           

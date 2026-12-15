@@ -271,6 +271,17 @@ def toggle_favorite(image_id: int):
     return {"image_id": image_id, "is_favorite": new_status}
 
 
+@app.post("/images/{image_id}/view")
+def record_image_view(image_id: int):
+    """
+    指定された画像の閲覧回数を +1 し、最終閲覧日時を更新する
+    """
+    result = search_manager.db.record_image_view(image_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Image not found in database")
+    return result
+
+
 
 # フロントエンドから送られてくるJSONデータ（名前とクエリ）の型定義
 class BookmarkCreate(BaseModel):

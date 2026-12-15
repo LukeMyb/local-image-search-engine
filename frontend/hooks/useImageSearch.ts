@@ -5,6 +5,8 @@ interface SearchResult {
   id: number;
   is_favorite?: number;
   is_deleted?: number;
+  view_count?: number;
+  last_viewed_at?: number | null;
 }
 
 // サジェスト候補のデータ構造を定義
@@ -324,6 +326,54 @@ export function useImageSearch() {
     }
   };
 
+  // 画像の閲覧回数を +1 し、表示中の状態に同期するロジック
+  const recordImageView = useCallback(
+    async (
+      image_id: number,
+      onUpdated?: (data: {
+        image_id: number;
+        view_count: number;
+        last_viewed_at: number | null;
+      }) => void
+    ) => {
+      try {
+        const response = await fetch(`${API_BASE_URL}/images/${image_id}/view`, {
+          method: "POST",
+        });
+        if (!response.ok) return;
+
+        const data = await response.json();
+        if (typeof data.view_count !== "number") return;
+
+        const nextViewCount: number = data.view_count;
+        const nextLastViewedAt: number | null =
+          typeof data.last_viewed_at === "number" ? data.last_viewed_at : null;
+
+        updateResults((prev) =>
+          prev.map((item) =>
+            item.id === image_id
+              ? { ...item, view_count: nextViewCount, last_viewed_at: nextLastViewedAt }
+              : item
+          )
+        );
+        initialResultsRef.current = initialResultsRef.current.map((item) =>
+          item.id === image_id
+            ? { ...item, view_count: nextViewCount, last_viewed_at: nextLastViewedAt }
+            : item
+        );
+
+        onUpdated?.({
+          image_id,
+          view_count: nextViewCount,
+          last_viewed_at: nextLastViewedAt,
+        });
+      } catch (error) {
+        console.error("閲覧回数の記録エラー:", error);
+      }
+    },
+    [updateResults]
+  );
+
   // 現在の表示リスト・スライス範囲から指定ID群を即座に除外し、最後に選択した画像の位置へスクロールを補正する共通ヘルパー
   const removeIdsFromView = useCallback((targetIds: number[], lastSelectedId?: number) => {
     const targetSet = new Set<number>(targetIds);
@@ -504,6 +554,7 @@ export function useImageSearch() {
     setStatusMessage,
     handleSearch,
     toggleFavorite,
+    recordImageView,
     trashImages,
     restoreImages,
     loadMore,

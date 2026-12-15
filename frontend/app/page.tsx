@@ -26,6 +26,8 @@ import {
 interface SearchResult {
   id: number;
   is_favorite?: number;
+  view_count?: number;
+  last_viewed_at?: number | null;
 }
 
 // ブックマークのデータ構造を定義
@@ -287,11 +289,25 @@ export default function Home() {
 
   // 検索・画像操作ロジックをフックから取得
   const { 
-    results, statusMessage, setStatusMessage, handleSearch, toggleFavorite, trashImages, restoreImages,
+    results, statusMessage, setStatusMessage, handleSearch, toggleFavorite, recordImageView, trashImages, restoreImages,
     loadMore, loadPrev, resetToTop, hasMore, hasPrev, focusRequest, anchorScrollRequest,
     // サジェスト用の状態と関数を取得
     suggestions, isSuggestOpen, setIsSuggestOpen, fetchSuggestions, deleteStyleTag 
   } = useImageSearch();
+
+  // ビューアーで一定時間表示された画像の閲覧回数を記録し、表示中モーダルにも即時反映する
+  const handleRecordImageView = useCallback(
+    (imageId: number) => {
+      recordImageView(imageId, ({ image_id, view_count, last_viewed_at }) => {
+        setSelectedImage((prev) =>
+          prev && prev.id === image_id
+            ? { ...prev, view_count, last_viewed_at }
+            : prev
+        );
+      });
+    },
+    [recordImageView]
+  );
 
   // サーバーから現在の設定値（自動停止時間・絵柄検索しきい値）を取得して同期する関数
   const fetchAppSettings = useCallback(async () => {
@@ -1220,6 +1236,7 @@ export default function Home() {
             nextImage={nextImage}
             onClose={() => setSelectedImage(null)} 
             onToggleFavorite={(id, e) => toggleFavorite(id, e, selectedImage, setSelectedImage)}
+            onRecordView={handleRecordImageView}
             onSearchSimilar={executeSearchSimilar}
             onJumpToImage={executeJumpToImage}
             isTrashMode={isTrashFilter}

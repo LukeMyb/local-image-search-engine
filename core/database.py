@@ -2,6 +2,7 @@ import sqlite3
 import os
 import shutil
 import json
+import time
 from pathlib import Path
 import numpy as np
 from core.text_utils import normalize_kana
@@ -40,7 +41,9 @@ class ImageDatabase:
                 width INTEGER,
                 height INTEGER,
                 file_size INTEGER,
-                is_hashed INTEGER DEFAULT 0
+                is_hashed INTEGER DEFAULT 0,
+                view_count INTEGER DEFAULT 0,
+                last_viewed_at REAL
             )
         ''')
 
@@ -54,6 +57,8 @@ class ImageDatabase:
             ('height', 'INTEGER'),
             ('file_size', 'INTEGER'),
             ('is_hashed', 'INTEGER DEFAULT 0'),
+            ('view_count', 'INTEGER DEFAULT 0'),
+            ('last_viewed_at', 'REAL'),
         ]
         for col_name, col_def in migration_columns:
             if col_name not in existing_columns:
@@ -65,6 +70,7 @@ class ImageDatabase:
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_unprocessed_tag ON images(is_processed_tag)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_is_deleted ON images(is_deleted)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_unhashed ON images(is_hashed)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_view_count ON images(view_count)')
 
         # ---------------------------------------------------------
         # FTS5（全文検索）用の仮想テーブルと自動同期ロジック
@@ -271,6 +277,39 @@ class ImageDatabase:
             
         # 切り替え後の状態（1か0）をUI側に返す
         return new_status
+
+    def record_image_view(self, image_id: int) -> dict | None:
+        """
+        指定された画像の閲覧回数を +1 し、最終閲覧日時（Unix時刻）を更新して結果を返す。
+        該当画像が存在しない場合は None を返す。
+        """
+        now = time.time()
+        cursor = self.conn.cursor()
+        cursor.execute(
+            '''
+            UPDATE images
+            SET view_count = COALESCE(view_count, 0) + 1,
+                last_viewed_at = ?
+            WHERE id = ?
+            ''',
+            (now, image_id),
+        )
+        if cursor.rowcount == 0:
+            return None
+        self.conn.commit()
+
+        cursor.execute(
+            "SELECT view_count, last_viewed_at FROM images WHERE id = ?",
+            (image_id,),
+        )
+        row = cursor.fetchone()
+        if not row:
+            return None
+        return {
+            "image_id": image_id,
+            "view_count": int(row["view_count"] or 0),
+            "last_viewed_at": row["last_viewed_at"],
+        }
 
     def close(self):
         #安全に接続を閉じる
@@ -1114,7 +1153,7 @@ class ImageDatabase:
         """
         cursor = self.conn.cursor()
         cursor.execute(
-            "SELECT id, file_path, is_deleted, is_favorite FROM images WHERE id = ?",
+            "SELECT id, file_path, is_deleted, is_favorite, view_count, last_viewed_at FROM images WHERE id = ?",
             (trash_id,),
         )
         target_row = cursor.fetchone()
@@ -1165,6 +1204,26 @@ class ImageDatabase:
                 "inherited_favorite": False,
                 "error": "ファイル移動に失敗しました（ファイルが存在しないかロックされている可能性があります）",
             }
+
+        # 重複解消で残す画像へ閲覧回数・最終閲覧日時も引き継ぐ
+        trash_view_count = int(target_row["view_count"] or 0)
+        trash_last_viewed_at = target_row["last_viewed_at"]
+        if merge_metadata and valid_keep_ids and (trash_view_count > 0 or trash_last_viewed_at is not None):
+            placeholders = ",".join(["?"] * len(valid_keep_ids))
+            cursor.execute(
+                f'''
+                UPDATE images
+                SET view_count = COALESCE(view_count, 0) + ?,
+                    last_viewed_at = CASE
+                        WHEN ? IS NULL THEN last_viewed_at
+                        WHEN last_viewed_at IS NULL THEN ?
+                        ELSE MAX(last_viewed_at, ?)
+                    END
+                WHERE id IN ({placeholders})
+                ''',
+                [trash_view_count, trash_last_viewed_at, trash_last_viewed_at, trash_last_viewed_at, *valid_keep_ids],
+            )
+            self.conn.commit()
 
         return {
             "trashed": True,
