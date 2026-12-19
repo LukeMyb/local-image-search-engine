@@ -3,7 +3,7 @@ import { X, Heart, ChevronLeft, ChevronRight, Search, Trash2, RotateCcw, CornerU
 import { API_BASE_URL } from "../lib/config";
 
 // 素通りスワイプを除外するため、ビューアーで一定時間以上表示した場合のみ閲覧回数をカウントする
-const VIEW_COUNT_DELAY_MS = 1500;
+const VIEW_COUNT_DELAY_MS = 1000;
 
 type TagSortMode = "category" | "abc" | "rarity" | "score";
 
@@ -454,7 +454,7 @@ export default function ImageViewer({
     setIsMouseDragging(false);
   }, [selectedImage.id, stopZoomAnimation, updateZoomState]);
 
-  // ビューアーで一定時間（1.5秒）表示されたら閲覧回数を +1 記録する（ゴミ箱表示中はカウントしない）
+  // ビューアーで一定時間（1秒）表示されたら閲覧回数を +1 記録する（ゴミ箱表示中はカウントしない）
   useEffect(() => {
     countedViewIdRef.current = null;
     if (viewTimerRef.current) {
@@ -510,6 +510,25 @@ export default function ImageViewer({
         viewTimerRef.current = null;
       }
     };
+  }, [selectedImage.id, isTrashMode, onRecordView]);
+
+  // お気に入り登録などの明確なアクション時に、1秒経過前でも即座に閲覧回数を +1 記録する（同表示内の二重カウントは防止）
+  const recordCurrentViewIfNeeded = useCallback(() => {
+    const targetId = selectedImage.id;
+    if (
+      isTrashMode ||
+      !onRecordView ||
+      isClosingRef.current ||
+      countedViewIdRef.current === targetId
+    ) {
+      return;
+    }
+    if (viewTimerRef.current) {
+      clearTimeout(viewTimerRef.current);
+      viewTimerRef.current = null;
+    }
+    countedViewIdRef.current = targetId;
+    onRecordView(targetId);
   }, [selectedImage.id, isTrashMode, onRecordView]);
 
   // PCでのホイールによるズーム倍率変更（passive: false でブラウザ標準スクロール等を抑止）
@@ -1330,7 +1349,14 @@ export default function ImageViewer({
 
         {/* お気に入り（ハート）ボタン */}
         <button
-          onClick={(e) => { e.stopPropagation(); onToggleFavorite(selectedImage.id, e); }}
+          onClick={(e) => {
+            e.stopPropagation();
+            const isAddingFavorite = selectedImage.is_favorite !== 1;
+            onToggleFavorite(selectedImage.id, e);
+            if (isAddingFavorite) {
+              recordCurrentViewIfNeeded();
+            }
+          }}
           // 外側の button: 見た目の位置（左・下パディング）は維持しつつ、上・右に透明な大きなパディングを持たせて左下カドの広範囲を当たり判定にする
           className={`absolute bottom-0 left-0 pb-4 pl-4 pt-12 pr-12 sm:pb-6 sm:pl-6 sm:pt-16 sm:pr-16 z-20 group cursor-pointer outline-none transition-all duration-300 ease-out ${
             isUIVisible && entranceState !== 'closing' ? 'translate-y-0 opacity-100' : 'translate-y-12 opacity-0 pointer-events-none'

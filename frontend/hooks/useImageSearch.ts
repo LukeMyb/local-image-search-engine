@@ -318,9 +318,11 @@ export function useImageSearch() {
         item.id === image_id ? { ...item, is_favorite: data.is_favorite } : item
       );
       
-      // モーダル側の状態も同期
-      if (selectedImage && selectedImage.id === image_id) {
-        setSelectedImage({ ...selectedImage, is_favorite: data.is_favorite });
+      // モーダル側の状態も同期（同時実行される閲覧回数更新など他フィールドを上書きしないよう関数型更新を使用）
+      if (setSelectedImage) {
+        setSelectedImage((prev: SearchResult | null) =>
+          prev && prev.id === image_id ? { ...prev, is_favorite: data.is_favorite } : prev
+        );
       }
     } catch (error) {
       console.error(error);
