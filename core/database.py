@@ -7,6 +7,9 @@ from pathlib import Path
 import numpy as np
 from core.text_utils import normalize_kana
 
+# 同一画像の短時間内の再閲覧を1閲覧として扱うクールダウン時間（秒）
+VIEW_COUNT_COOLDOWN_SECONDS = 60.0
+
 class ImageDatabase:
     def __init__(self, db_path="data/db/index.db"):
         #データベースへの接続と初期化
@@ -278,21 +281,43 @@ class ImageDatabase:
         # 切り替え後の状態（1か0）をUI側に返す
         return new_status
 
-    def record_image_view(self, image_id: int) -> dict | None:
+    def record_image_view(
+        self,
+        image_id: int,
+        cooldown_seconds: float = VIEW_COUNT_COOLDOWN_SECONDS,
+    ) -> dict | None:
         """
-        指定された画像の閲覧回数を +1 し、最終閲覧日時（Unix時刻）を更新して結果を返す。
+        指定された画像の閲覧を記録し、最終閲覧日時（Unix時刻）を更新して結果を返す。
+        直前の最終閲覧日時から cooldown_seconds（デフォルト60秒）以内の再閲覧であれば
+        閲覧回数は加算せず（同一閲覧扱い）、最終閲覧日時のみ更新する。
         該当画像が存在しない場合は None を返す。
         """
         now = time.time()
         cursor = self.conn.cursor()
         cursor.execute(
+            "SELECT view_count FROM images WHERE id = ?",
+            (image_id,),
+        )
+        prev_row = cursor.fetchone()
+        if not prev_row:
+            return None
+        prev_view_count = int(prev_row["view_count"] or 0)
+
+        cursor.execute(
             '''
             UPDATE images
-            SET view_count = COALESCE(view_count, 0) + 1,
+            SET view_count = CASE
+                    WHEN COALESCE(view_count, 0) > 0
+                         AND last_viewed_at IS NOT NULL
+                         AND (? - last_viewed_at) >= 0
+                         AND (? - last_viewed_at) < ?
+                    THEN COALESCE(view_count, 0)
+                    ELSE COALESCE(view_count, 0) + 1
+                END,
                 last_viewed_at = ?
             WHERE id = ?
             ''',
-            (now, image_id),
+            (now, now, cooldown_seconds, now, image_id),
         )
         if cursor.rowcount == 0:
             return None
@@ -305,10 +330,12 @@ class ImageDatabase:
         row = cursor.fetchone()
         if not row:
             return None
+        next_view_count = int(row["view_count"] or 0)
         return {
             "image_id": image_id,
-            "view_count": int(row["view_count"] or 0),
+            "view_count": next_view_count,
             "last_viewed_at": row["last_viewed_at"],
+            "incremented": next_view_count > prev_view_count,
         }
 
     def close(self):

@@ -293,6 +293,7 @@ def toggle_favorite(image_id: int):
 def record_image_view(image_id: int):
     """
     指定された画像の閲覧回数を +1 し、最終閲覧日時を更新する
+    （直近の閲覧から60秒以内の再閲覧は同一閲覧とみなして閲覧回数は増やさず、最終閲覧日時のみ更新する）
     """
     result = search_manager.db.record_image_view(image_id)
     if result is None:
